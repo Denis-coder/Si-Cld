@@ -1,0 +1,215 @@
+/* Помощник · версия 6.0 — команды, проверка базы, планирование.
+   Всё считается на телефоне по заложенным правилам: внешних сервисов и платных API нет, данные наружу не уходят. */
+const HV={seg:'cmd',last:''};
+const harr=d=>Array.isArray(d)?d:(d&&d.entries)||[];
+const lc=s=>String(s||'').toLowerCase().replace(/ё/g,'е');
+const PH=/^(б\/н|бн|отсутствует|заглушка|нет|-|—|)$/i;
+const KIND_NAMES={mano:'манометры',termomano:'термоманометры',bimetal:'биметаллические термометры',manotherm:'манометрические термометры',thermo_all:'термометры',electro:'электроконтактные манометры'};
+function kindOk(k,r){const n=lc(r.name);
+  switch(k){case'mano':return n.includes('манометр')&&!n.includes('термоманометр')&&!n.includes('термометр');case'termomano':return n.includes('термоманометр');
+    case'bimetal':return n.includes('биметалл');case'manotherm':return n.includes('термометр')&&n.includes('манометр');case'thermo_all':return n.includes('термометр');case'electro':return n.includes('электроконтакт')}return false}
+const deptNo=r=>{const m=lc(r.dept||'').match(/кц\s*№?\s*(\d+)/);return m?m[1]:''};
+const deptKey=(sh,r)=>{const n=deptNo(r);if(n)return'КЦ № '+n;const m=lc(sh).match(/кц\s*(\d+)/);return m?'КЦ № '+m[1]:(String(r.dept||'').trim()||'прочие')};
+const scopeRows=P=>allRows().filter(a=>P.scope==='all'||(P.scope==='res'?isRes(a.sh):!isRes(a.sh)));
+const fmtD=d=>d.toLocaleDateString('ru');
+/* ---------- разбор команды ---------- */
+const FA=[['inst','дат[а-я\\w]+\\s+установк[а-я\\w]+'],['interval','межповерочн[а-я\\w]+\\s+интервал[а-я\\w]*|интервал[а-я\\w]*'],['date','дат[а-я\\w]+\\s+(?:последн[а-я\\w]+\\s+)?(?:поверк[а-я\\w]+|калибровк[а-я\\w]+)|клейм[а-я\\w]*|поверк[а-я\\w]+|калибровк[а-я\\w]+'],['kind','п\\/к|вид[а-я\\w]*\\s+(?:поверк[а-я\\w]+|калибровк[а-я\\w]+)'],['year','год[а-я\\w]*\\s+выпуск[а-я\\w]+'],['cls','класс[а-я\\w]*(?:\\s+точност[а-я\\w]+)?'],['range','диапазон[а-я\\w]*'],['sn','заводск[а-я\\w]+\\s+номер[а-я\\w]*|серийн[а-я\\w]+\\s+номер[а-я\\w]*|номер[а-я\\w]*'],['type','тип(?:а|у|ом|ы|ов|ам)?'],['name','наименован[а-я\\w]+'],['dept','подразделен[а-я\\w]+'],['object','объект[а-я\\w]*(?:\\s+установк[а-я\\w]+)?'],['place','мест[а-я\\w]*\\s+установк[а-я\\w]+|мест(?:о|а|у|ом)']];
+function findField(t,from){let best=null;for(const[k,al]of FA){const re=new RegExp('(^|[^а-я0-9])('+al+')(?![а-я])','g');re.lastIndex=from>0?from-1:0;let m;
+  while(m=re.exec(t)){const s=m.index+m[1].length;if(s<from)continue;if(!best||s<best.s||(s===best.s&&m[2].length>best.e-best.s))best={k,s,e:s+m[2].length};break}}return best}
+function resolveDept(v){const m=lc(v).match(/(\d+)/);if(m&&/кц|цех/.test(lc(v))){const cnt=new Map();allRows().forEach(a=>{const d=String(a.r.dept||'').trim();if(d&&deptNo(a.r)===m[1])cnt.set(d,(cnt.get(d)||0)+1)});
+  const best=[...cnt].sort((a,b)=>b[1]-a[1])[0];if(best)return best[0]}return v}
+function normVal(k,v){v=String(v).trim();
+  if(k==='interval'){const m=v.match(/\d+/);return m?m[0]:v}
+  if(k==='kind'){const l=lc(v);if(/калибр|^к$/.test(l))return'К';if(/повер|^п$/.test(l))return'П';return v}
+  if(k==='date'||k==='inst')return v.toUpperCase().replace(/\s+/g,'');
+  if(k==='dept')return resolveDept(v);return v}
+function parseEdit(P,T,t,vs,ve){const f=findField(t,ve);let k=null,old=null,nv=null,selTxt='',mid='';
+  const take=from=>{let s=t.slice(from);const lead=s.length-s.trimStart().length;from+=lead;s=t.slice(from);
+    if(s[0]==='"'){const q=s.indexOf('"',1),end=q<0?s.length:q;return{v:T.slice(from+1,from+end),to:from+end+1}}
+    const m=/[,;]|\sно\s|\sтолько\s|\sпри условии|\sу всех\s|\sво всех\s|\sгде\s/.exec(s),end=m?m.index:s.length;return{v:T.slice(from,from+end).replace(/[\s.]+$/,''),to:from+end}};
+  if(f){k=f.k;const rest=t.slice(f.e);let m=/^\s*(?:с|со)\s+(.+?)\s+на\s+/.exec(rest),vstart=null;
+    if(m){const i=f.e+rest.indexOf(m[1]);old=T.slice(i,i+m[1].length);vstart=f.e+m[0].length}
+    else{m=/^\s*(?:его|ее|их)?\s*(?:на|=|:|—|-)\s*/.exec(rest);if(m)vstart=f.e+m[0].length;
+      else{const li=rest.lastIndexOf(' на ');if(li>=0){vstart=f.e+li+4;mid=rest.slice(0,li)}}}   // «измени дату у манометров ГПА 61 на 4К26»
+    if(vstart!=null){const v=take(vstart);nv=v.v;selTxt=t.slice(0,vs)+' '+t.slice(ve,f.s)+' '+mid+' '+t.slice(v.to)}}
+  else{const before=t.slice(0,vs);let f0=null,pos=0,x;while(x=findField(before,pos)){f0=x;pos=x.e}
+    const m=/^\s*(?:его|ее|их|это|значение)?\s*на\s+/.exec(t.slice(ve));
+    if(f0&&m){k=f0.k;const tail=before.slice(f0.e),om=/^[\s,:=—-]*(?:указан[а-я\w]*|стоит|равен|равно)?\s*"?([^,;"]+?)"?\s*(?:,|;|$)/.exec(tail);
+      if(om){const i=f0.e+tail.indexOf(om[1]);old=T.slice(i,i+om[1].length)}
+      const v=take(ve+m[0].length);nv=v.v;selTxt=t.slice(0,f0.s)+' '+t.slice(v.to)}}
+  if(k&&nv!=null&&nv!==''){P.edit={k,old:old!=null?normVal(k,old):null,nv:normVal(k,nv)};if(P.edit.old!=null)P.conds.push({k,mode:'eq',v:P.edit.old})}
+  return selTxt||t}
+function parseSel(P,s){let w=' '+s+' ';const eat=(re,fn)=>{w=w.replace(re,(...a)=>{fn(...a);return' '.repeat(a[0].length)})};
+  eat(/по\s+(?:цехам|подразделениям|кц)(?![а-я])/,()=>P.group='dept');eat(/по\s+(?:типам|видам|наименованиям)(?![а-я])/,()=>P.group='type');eat(/по\s+листам(?![а-я])/,()=>P.group='sheet');
+  eat(/(?:во?\s+)?(?:всех\s+(?:приборов|си\b)|во\s+всей\s+базе)/,()=>P.all=true);
+  eat(/без\s+дат[а-я\w]*|нет\s+дат[а-я\w]*|не\s+указан[а-я\w]*\s+дат[а-я\w]*|без\s+клейма/,()=>P.status='none');
+  eat(/просрочен[а-я\w]*|истек[а-я\w]*\s+срок[а-я\w]*|просрочк[а-я\w]*/,()=>P.status='red');eat(/скоро\s+истека[а-я\w]*|истека[а-я\w]+|подходит\s+срок|подходящ[а-я\w]+\s+срок|(^|\s)скоро(?![а-я])/,()=>P.status='yel');eat(/(^|\s)годн[а-я\w]*/,()=>P.status='grn');
+  eat(/(?:везде|все\s+листы|включая\s+резерв|и\s+резерв|и\s+в\s+резерве)/,()=>P.scope='all');if(P.scope!=='all')eat(/резерв[а-я\w]*/,()=>P.scope='res');
+  const now=new Date(),td=new Date(now.getFullYear(),now.getMonth(),now.getDate());
+  eat(/до\s+конца\s+года/,()=>P.until=new Date(td.getFullYear(),11,31));eat(/до\s+конца\s+месяца|в\s+этом\s+месяце/,()=>P.until=new Date(td.getFullYear(),td.getMonth()+1,0));
+  eat(/на\s+этой\s+неделе/,()=>P.until=new Date(td.getFullYear(),td.getMonth(),td.getDate()+7));
+  eat(/(?:в\s+течение|в\s+ближайшие|за\s+ближайшие|через|ближайшие)\s+(\d+)\s*(дн[а-я\w]*|недел[а-я\w]*|мес[а-я\w]*)/,(m,n,u)=>{n=+n;P.until=/^дн/.test(u)?new Date(td.getFullYear(),td.getMonth(),td.getDate()+n):/^нед/.test(u)?new Date(td.getFullYear(),td.getMonth(),td.getDate()+7*n):new Date(td.getFullYear(),td.getMonth()+n,td.getDate())});
+  eat(/(?:кц|цех[а-я\w]*)\s*(?:№|n)?\s*(\d+)|(\d+)\s*[-–]?\s*(?:й|го|м|ом)?\s*(?:цех[а-я\w]*|кц)(?![а-я])/,(m,a,b)=>P.dept=a||b);
+  for(const n of Object.keys(S.sheets)){const nm=lc(n).trim();if(nm.length<3)continue;const re=new RegExp('(^|[^а-я0-9])'+nm.replace(/[.*+?^${}()|[\]\\]/g,'\\$&').replace(/\s+/g,'\\s*')+'(?![а-я0-9])');if(re.test(w)){P.sheets.push(n);w=w.replace(re,m=>' '.repeat(m.length))}}
+  const ts=w.replace(/термоманометр[а-я\w]*/g,' ').replace(/термометр[а-я\w]*\s+манометрическ[а-я\w]*|манометрическ[а-я\w]*\s+термометр[а-я\w]*/g,' ');
+  if(/термоманометр/.test(w))P.kinds.push('termomano');if(/манометрическ/.test(w))P.kinds.push('manotherm');if(/биметалл/.test(w))P.kinds.push('bimetal');
+  if(/термометр/.test(w.replace(/термометр[а-я\w]*\s+(?:биметалл|манометрическ)[а-я\w]*/g,' ').replace(/(?:биметалл|манометрическ)[а-я\w]*\s+термометр[а-я\w]*/g,' ')))P.kinds.push('thermo_all');
+  if(/электроконтакт/.test(w))P.kinds=['electro'];else if(/манометр/.test(ts))P.kinds.push('mano');
+  P.kinds=[...new Set(P.kinds)];
+  const re1=/(?:не\s+(?:указан[а-я\w]*|заполнен[а-я\w]*|задан[а-я\w]*)|пуст[а-я\w]*|отсутствует|отсутствуют|без)\s+(?:поле\s+)?/g;let m;
+  while(m=re1.exec(w)){const e=m.index+m[0].length,f=findField(w,e);if(f&&f.s-e<=2){P.empties.push(f.k);w=w.slice(0,m.index)+' '.repeat(f.e-m.index)+w.slice(f.e)}}
+  for(const[k,al]of FA){const re=new RegExp('('+al+')\\s+(?:не\\s+(?:указан[а-я\\w]*|заполнен[а-я\\w]*)|пуст[а-я\\w]*)','g');w=w.replace(re,()=>{P.empties.push(k);return' '})}
+  P.empties=[...new Set(P.empties)];
+  const used=[];for(const[k,al]of FA){const re=new RegExp('(^|[^а-я0-9])('+al+')(?![а-я])','g');let mm;
+    while(mm=re.exec(w)){const s=mm.index+mm[1].length,e=s+mm[2].length;if(used.some(u=>s<u[1]&&e>u[0]))continue;
+      const after=w.slice(e),vm=/^[,\s]*(?:(содержит|содержащ[а-я\w]*|начинающ[а-я\w]*\s*(?:ся|имся|имися)?\s*(?:на|с)|заканчивающ[а-я\w]*\s*(?:ся|имся)?\s*на|равен|равно|=|:|—|-|указан[а-я\w]*|стоит)\s*)?"?([^,;"]+?)"?\s*(?=$|[,;]|\s+(?:и|но|только)\s)/.exec(after);
+      if(!vm||!vm[2].trim()||/^(у|в|на|по|и|или|все|всех)$/.test(vm[2].trim()))continue;
+      const vv=vm[2].trim(),md=vm[1]?(/начинающ/.test(vm[1])?'starts':/заканчивающ/.test(vm[1])?'ends':/содерж/.test(vm[1])?'contains':'eq'):(['interval','year','cls','kind','date','inst','sn'].includes(k)?'eq':'contains');
+      const rawV=P._T.slice(e+vm[0].indexOf(vm[2]),e+vm[0].indexOf(vm[2])+vm[2].length-(vm[2].length-vv.length));
+      P.conds.push({k,mode:md,v:k==='interval'?normVal(k,vv):vv});used.push([s,e+vm[0].length])}}
+}
+const EDIT_VERB=/(^|[^а-я])(поменяй|поменять|замени|заменить|измени|изменить|установи|установить|поставь|поставить|задай|задать|присвой|присвоить|смени|сменить|исправь|исправить|обнови|обновить|впиши|вписать|проставь|проставить)(?![а-я])/;
+function parseCmd(raw){const T=raw.trim(),t=lc(T).replace(/[«»“”]/g,'"');
+  const P={raw:T,_T:T,intent:'',kinds:[],dept:null,sheets:[],status:null,scope:'work',conds:[],empties:[],until:null,group:null,edit:null,all:false};let sel=t;const vm=EDIT_VERB.exec(t);
+  if(vm){P.intent='edit';const vs=vm.index+vm[1].length;sel=parseEdit(P,T,t,vs,vs+vm[2].length)}
+  else if(/(^|[^а-я])(сколько|посчитай|подсчитай|количество)(?![а-я])/.test(t))P.intent='count';
+  else if(/какие\s+изменени|что\s+(?:менял|изменил|делал|добавил|удалил)|кто\s+(?:менял|изменил|добавил|удалил)|история|изменени[а-я\w]+\s+внес|добавлен[а-я\w]*\s+в\s+этом|что\s+нового/.test(t))P.intent='hist';
+  else if(/одинаков[а-я\w]+\s+(?:заводск[а-я\w]+\s+)?номер|дубл/.test(t))P.intent='dups';else P.intent='show';
+  if(P.intent!=='hist'&&P.intent!=='dups')parseSel(P,sel);return P}
+function rowOk(P,sh,r){const ks=keysOf(sh);
+  if(P.kinds.length&&!P.kinds.some(k=>kindOk(k,r)))return false;
+  if(P.dept&&!(deptNo(r)===P.dept||new RegExp('кц\\s*'+P.dept+'(?!\\d)').test(lc(sh))))return false;
+  if(P.sheets.length&&!P.sheets.includes(sh))return false;
+  if(P.status){const c=status(r).c;if(P.status==='none'?c!=='':c!==P.status)return false}
+  for(const e of P.empties)if(!ks.includes(e)||String(r[e]||'').trim())return false;
+  for(const c of P.conds){if(!ks.includes(c.k))return false;const v=norm(r[c.k]),w=norm(c.v);
+    if(c.mode==='eq'){if(v!==w)return false}else if(c.mode==='starts'){if(!v.startsWith(w))return false}else if(c.mode==='ends'){if(!v.endsWith(w))return false}else if(!lc(r[c.k]).includes(lc(c.v).trim()))return false}
+  if(P.until){const d=due(r);if(!d)return false;if(new Date(d.getFullYear(),d.getMonth(),d.getDate()-1)>P.until)return false}
+  return true}
+const hasSel=P=>P.kinds.length||P.dept||P.sheets.length||P.status||P.conds.length||P.empties.length||P.until||P.all;
+function describe(P){const a=[];
+  a.push(P.kinds.length?P.kinds.map(k=>KIND_NAMES[k]).join(' + '):'все приборы');
+  if(P.dept)a.push('подразделение КЦ № '+P.dept);if(P.sheets.length)a.push('листы: '+P.sheets.join(', '));
+  if(P.status)a.push({red:'просроченные',yel:'скоро истекает',grn:'годные',none:'без даты'}[P.status]);
+  P.conds.forEach(c=>a.push(`${ALL[c.k]} ${{eq:'=',starts:'начинается с',ends:'заканчивается на',contains:'содержит'}[c.mode]} «${c.v}»`));
+  P.empties.forEach(k=>a.push(`не заполнено: ${ALL[k]}`));if(P.until)a.push('срок до '+fmtD(P.until));
+  a.push(P.scope==='all'?'рабочие листы и резерв':P.scope==='res'?'только резерв':'рабочие листы (без резерва)');return a.join(' · ')}
+function planEdit(P){const E=P.edit,rows=scopeRows(P).filter(a=>rowOk(P,a.sh,a.r)),ch=[];let same=0,na=0;
+  rows.forEach(a=>{if(!keysOf(a.sh).includes(E.k)){na++;return}const cur=String(a.r[E.k]||'');if(cur===E.nv){same++;return}ch.push({s:a.sh,id:a.r.id,k:E.k,o:cur,n:E.nv,r:a.r})});
+  return{title:`Команда: ${P.raw}`,found:rows.length,ch,same,na,dels:[]}}
+/* ---------- вывод ---------- */
+function showIds(ids,label){const rows=allRows().filter(a=>ids.has(a.r.id)),res=rows.some(a=>isRes(a.sh)),wk=rows.some(a=>!isRes(a.sh));
+  S.ids=ids;S.idl=label;S.tab='j';S.cur=res&&wk?'@all':res?'#res':'*';S.q='';S.flt='';S.tp='';S.ff={};S.open=null;S.lim=40;draw();scrollTo(0,0)}
+const csvOf=rows=>[['Подразделение','Лист','Наименование','Тип','Заводской №','Место установки','Дата (клеймо)','Срок до','Осталось']].concat(rows.map(a=>{const d=due(a.r),s=status(a.r);return[deptKey(a.sh,a.r),a.sh,a.r.name,a.r.type,a.r.sn,a.r.place||'резерв',a.r.date||'',d?dueText(a.r):'',s.c?leftText(a.r,s.c):'']}));
+function dlCsv(name,rows){const csv='\ufeff'+rows.map(r=>r.map(c=>'"'+String(c??'').replace(/"/g,'""')+'"').join(';')).join('\r\n'),a=document.createElement('a');a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'}));a.download=name;a.click()}
+function printHtml(title,body){const w=window.open('','_blank');w.document.write(`<!doctype html><meta charset=utf-8><title>${esc(title)}</title><style>body{font:12px Arial;margin:12mm}h1{font-size:17px;margin:0 0 4px}h2{font-size:13px;margin:14px 0 4px}table{border-collapse:collapse;width:100%}th,td{border:1px solid #999;padding:3px 5px;text-align:left;font-size:11px}.n{text-align:right}@media print{.np{display:none}}</style><div class=np style="margin-bottom:8px"><button onclick=print()>Печать / PDF</button></div><h1>${esc(title)}</h1><div>Дата: ${fmtD(new Date())}</div>${body}`);w.document.close()}
+function tableHtml(rows){const g={};rows.forEach(a=>{(g[deptKey(a.sh,a.r)]=g[deptKey(a.sh,a.r)]||[]).push(a)});
+  return Object.entries(g).sort((a,b)=>a[0].localeCompare(b[0],'ru',{numeric:true})).map(([d,l])=>`<h2>${esc(d)} — ${l.length}</h2><table><tr><th>Лист</th><th>Наименование</th><th>Тип</th><th>Зав. №</th><th>Место установки</th><th>Клеймо</th><th>Срок</th></tr>${l.map(a=>{const s=status(a.r);return`<tr><td>${esc(a.sh)}</td><td>${esc(a.r.name)}</td><td>${esc(a.r.type)}</td><td>${esc(a.r.sn)}</td><td>${esc(a.r.place||'резерв')}</td><td>${esc(a.r.date)}</td><td>${s.c?esc(leftText(a.r,s.c)):''}</td></tr>`}).join('')}</table>`).join('')}
+const cnt=(rows,fn)=>{const m=new Map();rows.forEach(a=>{const k=fn(a);m.set(k,(m.get(k)||0)+1)});return[...m].sort((x,y)=>y[1]-x[1])};
+const chipsHtml=a=>a.map(([k,v])=>`<span class="tc">${esc(k)} <b>${v}</b></span>`).join(' ');
+const EXAMPLES=['Покажи просроченные манометры КЦ 7','Сколько термометров нужно поверить до конца года','Покажи приборы без даты поверки','Найди приборы с одинаковыми заводскими номерами','Список просроченных манометров по цехам','Найди приборы, у которых не заполнено место установки','Какие изменения внесли за последнюю неделю','Поменяй у всех манометров КЦ 7 межповерочный интервал с 12 на 6 месяцев'];
+function showFind(P,out){
+  if(!hasSel(P)){out.innerHTML=`<div class="set"><b>Не понял, что именно искать.</b><div class="sub">Укажите вид прибора (манометры, термометры…), подразделение (КЦ 7), лист (ГПА 61), статус (просроченные, скоро истекает, без даты) или условие («где место установки содержит насосная»). Примеры ниже.</div></div>`;return}
+  const rows=scopeRows(P).filter(a=>rowOk(P,a.sh,a.r));
+  const head=P.group==='dept'?cnt(rows,a=>deptKey(a.sh,a.r)):P.group==='sheet'?cnt(rows,a=>a.sh):null;
+  out.innerHTML=`<div class="set"><div class="sub">Понял так: ${esc(describe(P))}</div><div style="font-size:44px;font-weight:760;letter-spacing:-2px;margin:6px 0">${rows.length}</div>
+   ${head?`<table class="tbl"><tr><th>${P.group==='dept'?'Подразделение':'Лист'}</th><th class="n">Приборов</th></tr>${head.map(([k,v])=>`<tr><td>${esc(k)}</td><td class="n">${v}</td></tr>`).join('')}</table>`:''}
+   <div class="sub" style="margin-top:8px">по видам:</div><div class="tcs">${chipsHtml(cnt(rows,a=>a.r.name.trim()))||'—'}</div>
+   <div class="sub" style="margin-top:8px">по подразделениям:</div><div class="tcs">${chipsHtml(cnt(rows,a=>deptKey(a.sh,a.r)))||'—'}</div>
+   ${rows.length?`<div class="acts"><button data-r="show">Показать в журнале</button><button class="g" data-r="print">🖨 Печать</button><button class="g" data-r="csv">⬇ CSV (Excel)</button></div>
+   <div style="margin-top:10px">${rows.slice(0,15).map(a=>{const s=status(a.r);return`<div class="hist"><b>${esc(a.r.name)}</b> ${esc(a.r.type)} · №${esc(a.r.sn||'б/н')}<br><small>${esc(a.r.place||'резерв')} · ${esc(a.sh)}${s.c?' · '+esc(leftText(a.r,s.c)):''}</small></div>`}).join('')}${rows.length>15?`<p class="sub">…и ещё ${rows.length-15}. Остальное — кнопкой «Показать в журнале».</p>`:''}</div>`:'<p class="sub">Ничего не найдено.</p>'}</div>`;
+  const b=k=>out.querySelector(`[data-r=${k}]`);const ids=new Set(rows.map(a=>a.r.id));
+  if(b('show'))b('show').onclick=()=>showIds(ids,'Результат: '+P.raw.slice(0,40));if(b('print'))b('print').onclick=()=>printHtml(P.raw,`<div>${esc(describe(P))}. Найдено: ${rows.length}</div>`+tableHtml(rows));if(b('csv'))b('csv').onclick=()=>dlCsv('Список_СИ.csv',csvOf(rows))}
+async function showHist(P,out){const t=lc(P.raw),now=new Date(),td=new Date(now.getFullYear(),now.getMonth(),now.getDate());let since=new Date(td.getTime()-7*864e5),lab='за последнюю неделю';
+  if(/сегодня/.test(t)){since=td;lab='за сегодня'}else if(/вчера/.test(t)){since=new Date(td.getTime()-864e5);lab='со вчерашнего дня'}else if(/в\s+этом\s+месяце|с\s+начала\s+месяца/.test(t)){since=new Date(td.getFullYear(),td.getMonth(),1);lab='в этом месяце'}
+  else if(/месяц/.test(t)){since=new Date(td.getTime()-30*864e5);lab='за 30 дней'}else{const m=t.match(/(\d+)\s*дн/);if(m){since=new Date(td.getTime()-m[1]*864e5);lab='за '+m[1]+' дн.'}}
+  let dir=[];try{dir=harr(await g('/contents/data/history'))}catch{}const files=dir.map(f=>f.name).sort().reverse().slice(0,3);let E=[];for(const f of files)E.push(...((await rd('data/history/'+f)).json||[]));
+  E=E.filter(e=>new Date(e.t)>=since);const users=[...new Set(E.map(e=>e.user))].filter(u=>{const f=lc(u).split(/[\s.]+/)[0];return f.length>=3&&t.includes(f)});if(users.length){E=E.filter(e=>users.includes(e.user));lab+=' · '+users.join(', ')}
+  const act=/добавил|добавлен/.test(t)?['add']:/удалил|удален/.test(t)?['del']:null;if(act)E=E.filter(e=>act.includes(e.action));
+  const A={import:'загрузил таблицу',upd:'изменил',add:'добавил',del:'удалил',bulk:'массовая операция',user:'пользователи',setup:'настройка'};
+  out.innerHTML=`<div class="set"><div class="sl">Изменения ${esc(lab)}: ${E.length}</div>${E.slice(0,60).map(x=>`<div class="hist"><small>${new Date(x.t).toLocaleString('ru')} · <b>${esc(x.user)}</b> ${A[x.action]||x.action}${x.sheet?' · '+esc(x.sheet):''}</small><br>${esc(x.text)}</div>`).join('')||'<p class="sub">Записей нет.</p>'}${E.length>60?`<p class="sub">Показаны 60 из ${E.length}. Полный список — на вкладке «История».</p>`:''}</div>`}
+function showEdit(P,out){
+  if(!S.me.admin){out.innerHTML='<div class="set"><b>Массовые изменения может выполнять только администратор.</b><div class="sub">Поиск, подсчёты и отчёты доступны всем.</div></div>';return}
+  if(!P.edit){out.innerHTML=`<div class="set"><b>Не понял, что и на что менять.</b><div class="sub">Формулы: «Поменяй у всех манометров КЦ 7 межповерочный интервал с 12 на 6», «Во всех термометрах ГПА 61 измени место установки на насосная № 2», «У манометров с заводскими номерами, начинающимися на 123, измени подразделение на КЦ 6», «Везде, где указан интервал 12, замени его на 6, но только у манометров».</div></div>`;return}
+  if(!hasSel(P)){out.innerHTML='<div class="set"><b>Уточните, у каких приборов менять.</b><div class="sub">Укажите вид, подразделение, лист или условие. Чтобы изменить всё, напишите «у всех приборов».</div></div>';return}
+  previewPlan(planEdit(P),out,describe(P),P.edit)}
+function previewPlan(plan,out,desc,E){HV.plan=plan;const n=plan.ch.length+plan.dels.length;
+  out.innerHTML=`<div class="set"><div class="sl">Предпросмотр — данные пока не изменены</div><div class="sub">Понял так: ${esc(desc)}${E?`<br>Поле «${esc(ALL[E.k])}»: ${E.old!=null?'«'+esc(E.old)+'» → ':'→ '}<b>«${esc(E.nv)}»</b>${E.k==='interval'&&!(S.cfg&&S.cfg.intervalMode==='table')?'<br><b class="warn">Внимание: сейчас срок считается «По правилам», поэтому столбец интервала на сроки не влияет. Чтобы он учитывался, включите режим «По столбцу таблицы» на «Журнале».</b>':''}`:''}</div>
+   <div class="tcs" style="margin:8px 0"><span class="tc">найдено приборов <b>${plan.found??n}</b></span><span class="tc">изменится <b>${n}</b></span>${plan.same?`<span class="tc">уже так <b>${plan.same}</b></span>`:''}${plan.na?`<span class="tc">нет такого поля (резерв) <b>${plan.na}</b></span>`:''}</div>
+   ${n?`<table class="tbl"><tr><th>Прибор</th><th>Было → станет</th></tr>${plan.ch.slice(0,12).map(c=>`<tr><td>${esc(c.r?c.r.type:'')} №${esc(c.r?c.r.sn:'')}<br><small>${esc(c.s)}</small></td><td>«${esc(c.o)}» → «${esc(c.n)}»</td></tr>`).join('')}${plan.dels.slice(0,12).map(d=>`<tr><td>${esc(d.r.type)} №${esc(d.r.sn)}<br><small>${esc(d.s)}</small></td><td>удалить запись</td></tr>`).join('')}</table>${n>12?`<p class="sub">…и ещё ${n-12}</p>`:''}
+   ${n>200?'<p class="warn"><b>Изменений много — проверьте условия ещё раз.</b></p>':''}<div class="acts"><button id="pok">Подтвердить (${n})</button><button class="g" id="pno">Отмена</button></div>`:'<p class="sub">Менять нечего.</p>'}</div>`;
+  const ok=out.querySelector('#pok');if(ok){ok.onclick=()=>runPlan(plan,out);out.querySelector('#pno').onclick=()=>{out.innerHTML=''}}}
+async function runPlan(plan,out){if(!S.me.admin)return alert('Только администратор');out.innerHTML='<p class="sub">Выполняю…</p>';
+  try{await loadAll();const by=new Map();plan.ch.forEach(c=>{const key=c.s+'|'+c.id;if(!by.has(key))by.set(key,{op:'upd',sheet:c.s,id:c.id,row:{},was:{}});by.get(key).row[c.k]=c.n;by.get(key).was[c.k]=c.o});
+    const list=[...by.values()];plan.dels.forEach(d=>list.push({op:'del',sheet:d.s,id:d.id}));
+    await ops(list,{bid:'b'+Date.now().toString(36),cmd:plan.title});HV.plan=null;
+    out.innerHTML='<div class="set"><b class="ok">✓ Готово.</b> Изменения записаны в общую таблицу и в историю. Передумали — нажмите «Отменить последнюю массовую операцию» на вкладке «Команда».</div>'}catch(e){out.innerHTML='<p class="warn">'+esc(e.message)+'</p>'}}
+async function lastBulk(){let dir=[];try{dir=harr(await g('/contents/data/history'))}catch{}const files=dir.map(f=>f.name).sort().reverse().slice(0,2);let E=[];for(const f of files)E.push(...((await rd('data/history/'+f)).json||[]));
+  const undone=new Set(E.filter(e=>e.of).map(e=>e.of));return E.find(e=>e.action==='bulk'&&!e.of&&!undone.has(e.bid))||null}
+async function undoLast(out){try{const e=await lastBulk();if(!e)return alert('Нет массовых операций, которые можно отменить (смотрю последние 2 месяца).');
+  if(!confirm(`Отменить операцию?\n«${e.cmd}»\n${new Date(e.t).toLocaleString('ru')}, ${e.user}\nИзменено: ${(e.ch||[]).length}, удалено: ${(e.del||[]).length}`))return;
+  await loadAll();const list=[],m=new Map();let skipped=0;
+  (e.ch||[]).forEach(c=>{const row=(S.sheets[c.s]||[]).find(r=>r.id===c.id);if(!row||String(row[c.k]||'')!==c.n){skipped++;return}const key=c.s+'|'+c.id;if(!m.has(key))m.set(key,{op:'upd',sheet:c.s,id:c.id,row:{},was:{}});m.get(key).row[c.k]=c.o;m.get(key).was[c.k]=c.n});
+  list.push(...m.values());(e.del||[]).forEach(d=>{const sh=S.sheets[d.s];if(sh&&!sh.some(r=>r.id===d.snap.id))list.push({op:'add',sheet:d.s,nid:d.snap.id,x:d.snap.x,afterId:d.prev,row:d.snap})});
+  (e.add||[]).forEach(a=>{if((S.sheets[a.s]||[]).some(r=>r.id===a.id))list.push({op:'del',sheet:a.s,id:a.id})});
+  await ops(list,{bid:'u'+Date.now().toString(36),cmd:'Отмена: '+e.cmd,of:e.bid});
+  if(out)out.innerHTML=`<div class="set"><b class="ok">✓ Операция отменена.</b>${skipped?` Пропущено ${skipped} записей: их уже изменили после операции.`:''}</div>`}catch(x){alert(x.message)}}
+async function runCmd(v){const out=$('#cres');out.innerHTML='<p class="sub">Анализирую…</p>';
+  try{await loadAll();const P=parseCmd(v);if(P.intent==='hist')return showHist(P,out);if(P.intent==='dups'){HV.seg='chk';return drawHelper()}if(P.intent==='edit')return showEdit(P,out);showFind(P,out)}catch(e){out.innerHTML='<p class="warn">'+esc(e.message)+'</p>'}}
+/* ---------- вкладка «Помощник» ---------- */
+function drawHelper(){
+  app.innerHTML=`<main><div class="hd"><h1>Помощник</h1><small>команды, проверка базы и планирование · всё считается на вашем телефоне, данные никуда не уходят</small></div>
+  <div class="seg" style="margin:6px 0 12px">${[['cmd','Команда'],['chk','Проверка'],['plan','Планирование']].map(([k,l])=>`<button class="${HV.seg===k?'on':''}" data-hs="${k}">${l}</button>`).join('')}</div><div id="hp"></div></main>${bar()}`;
+  wireBar();document.querySelectorAll('[data-hs]').forEach(b=>b.onclick=()=>{HV.seg=b.dataset.hs;drawHelper()});({cmd:hCmd,chk:hChk,plan:hPlan}[HV.seg])()}
+function hCmd(){const el=$('#hp');
+  el.innerHTML=`<div class="set"><div class="sl">Напишите команду обычными словами</div><input id="cmd" placeholder="Например: покажи просроченные манометры КЦ 7" value="${esc(HV.last)}"><div class="row"><button id="cgo">Выполнить</button></div>
+  <div class="sub">Поиск и отчёты — для всех. Изменения сначала показываются в предпросмотре и записываются только после «Подтвердить» (администратор); последнюю массовую операцию можно отменить.</div></div>
+  <div class="sub" style="margin:4px 4px 6px">Примеры (нажмите, чтобы подставить):</div><div class="tcs" style="margin-bottom:12px">${EXAMPLES.map((x,i)=>`<button class="tc" data-ex="${i}" style="text-align:left">${esc(x)}</button>`).join('')}</div>
+  <div id="cres"></div>${S.me.admin?'<div class="set"><div class="sl">Отмена</div><button class="g" id="cun" style="width:100%">↶ Отменить последнюю массовую операцию</button></div>':''}`;
+  const go=()=>{HV.last=$('#cmd').value;if(HV.last.trim())runCmd(HV.last)};$('#cgo').onclick=go;$('#cmd').onkeydown=e=>{if(e.key==='Enter')go()};
+  el.querySelectorAll('[data-ex]').forEach(b=>b.onclick=()=>{$('#cmd').value=EXAMPLES[+b.dataset.ex];$('#cmd').focus()});const u=$('#cun');if(u)u.onclick=()=>undoLast($('#cres'))}
+/* ---------- проверка базы ---------- */
+function runChecks(){const A=allRows(),W=A.filter(a=>!isRes(a.sh)),out=[];const ids=l=>new Set(l.map(a=>a.r.id));
+  const key=a=>norm(a.r.type)+'|'+norm(a.r.sn),good=A.filter(a=>!PH.test(String(a.r.sn).trim()));
+  const g=new Map();good.forEach(a=>{const k=key(a);(g.get(k)||g.set(k,[]).get(k)).push(a)});const dg=[...g.values()].filter(x=>x.length>1);
+  const wr=dg.filter(x=>x.some(a=>isRes(a.sh))&&x.some(a=>!isRes(a.sh))),other=dg.filter(x=>!wr.includes(x));
+  out.push({t:'Прибор записан и на месте, и в резерве',d:'Одинаковые тип и заводской номер на рабочем листе и в резерве — скорее всего, прибор поставили на место, а из резерва не убрали.',n:wr.length,ids:ids(wr.flat()),fixL:'Убрать эти записи из резерва…',fix:()=>({title:'Проверка: убрать из резерва приборы, которые уже стоят на местах',found:wr.length,ch:[],same:0,na:0,dels:wr.flatMap(x=>x.filter(a=>isRes(a.sh))).map(a=>({s:a.sh,id:a.r.id,r:a.r}))})});
+  out.push({t:'Повторяющиеся приборы (тип + номер)',d:'Одна и та же пара тип + заводской номер встречается несколько раз внутри рабочих листов или внутри резерва.',n:other.length,ids:ids(other.flat())});
+  const sg=new Map();good.forEach(a=>{const k=norm(a.r.sn);(sg.get(k)||sg.set(k,[]).get(k)).push(a)});const sd=[...sg.values()].filter(x=>x.length>1&&new Set(x.map(a=>norm(a.r.type))).size>1);
+  out.push({t:'Один номер у приборов разных типов',d:'Возможна опечатка в заводском номере или в типе.',n:sd.length,ids:ids(sd.flat())});
+  const nosn=A.filter(a=>PH.test(String(a.r.sn).trim()));out.push({t:'Нет заводского номера',d:'Пусто или записано «заглушка», «отсутствует», «б/н».',n:nosn.length,ids:ids(nosn)});
+  const nod=W.filter(a=>!String(a.r.date||'').trim()),bad=A.filter(a=>String(a.r.date||'').trim()&&!due(a.r));
+  out.push({t:'Нет даты поверки (рабочие листы)',d:'Для таких приборов срок не считается.',n:nod.length,ids:ids(nod)});out.push({t:'Дата не распознана',d:'Например «отсутствует» или «нет» в поле даты (рабочие листы и резерв).',n:bad.length,ids:ids(bad)});
+  const tg=new Map();A.forEach(a=>{const t=String(a.r.type||'').trim();if(!t)return;const k=norm(t).replace(/[a-z]/g,c=>({a:'а',b:'в',c:'с',e:'е',h:'н',k:'к',m:'м',o:'о',p:'р',t:'т',x:'х',y:'у'}[c]||c));(tg.get(k)||tg.set(k,[]).get(k)).push(a)});
+  const tv=[...tg.values()].filter(x=>new Set(x.map(a=>a.r.type.trim())).size>1);
+  out.push({t:'Один тип записан по-разному',d:'Например «ТБ-2» и «ТБ2». Исправление приведёт всё к самому частому написанию.',n:tv.length,ids:ids(tv.flat()),fixL:'Привести к единому написанию…',fix:()=>{const ch=[];tv.forEach(x=>{const c=cnt(x,a=>a.r.type.trim()),best=c[0][0];x.forEach(a=>{if(a.r.type.trim()!==best)ch.push({s:a.sh,id:a.r.id,k:'type',o:a.r.type,n:best,r:a.r})})});return{title:'Проверка: единое написание типов',found:ch.length,ch,same:0,na:0,dels:[]}}});
+  const im=W.filter(a=>{const t=parseInt(a.r.interval);return t>0&&t!==ivOfRule(a.r)});
+  out.push({t:'Интервал в таблице не совпадает с правилом',d:'В столбце «Межповерочный интервал» стоит не то, что по правилам (манометры 12, термометры 24). В режиме «По правилам» столбец не используется, но в самой таблице он вводит в заблуждение.',n:im.length,ids:ids(im),fixL:'Привести столбец к правилу…',fix:()=>({title:'Проверка: интервал по правилу',found:im.length,ch:im.map(a=>({s:a.sh,id:a.r.id,k:'interval',o:String(a.r.interval),n:String(ivOfRule(a.r)),r:a.r})),same:0,na:0,dels:[]})});
+  const em=A.filter(a=>keysOf(a.sh).includes('range')&&!String(a.r.range||'').trim()||keysOf(a.sh).includes('cls')&&!String(a.r.cls||'').trim());out.push({t:'Не заполнен диапазон или класс точности',d:'',n:em.length,ids:ids(em)});
+  const pl=new Map();W.forEach(a=>{const p=norm(a.r.place);if(!p)return;const k=a.sh+'|'+p+'|'+norm(a.r.object);(pl.get(k)||pl.set(k,[]).get(k)).push(a)});const pd=[...pl.values()].filter(x=>x.length>1);
+  out.push({t:'Одно место установки занято дважды',d:'Две записи на одном месте листа: возможно, старый прибор не удалён после замены (а возможно, так и задумано).',n:pd.length,ids:ids(pd.flat())});
+  const nk=W.filter(a=>a.r.date&&!String(a.r.kind||'').trim());out.push({t:'Не указано «П» или «К»',d:'Дата есть, а вид (поверка или калибровка) не указан.',n:nk.length,ids:ids(nk)});return out}
+const ivOfRule=r=>/термометр/i.test(r.name)?24:12;
+function hChk(){const el=$('#hp');const C=runChecks(),bad=C.filter(c=>c.n);
+  el.innerHTML=`<div class="set"><div class="sl">Проверка базы: ${bad.length?`замечаний — ${bad.length} из ${C.length} проверок`:'замечаний нет'}</div><div class="sub">Проверяются рабочие листы и резерв. Исправления выполняются только после предпросмотра и подтверждения.</div></div>`+
+  C.map((c,i)=>`<div class="set"><div class="sl">${esc(c.t)} <span class="${c.n?'warn':'ok'}">${c.n||'✓ нет'}</span></div>${c.d?`<div class="sub">${esc(c.d)}</div>`:''}${c.n?`<div class="acts"><button class="g" data-cs="${i}">Показать</button>${c.fix&&S.me.admin?`<button data-cf="${i}">${esc(c.fixL)}</button>`:''}</div>`:''}</div>`).join('')+'<div id="cres"></div>';
+  el.querySelectorAll('[data-cs]').forEach(b=>b.onclick=()=>showIds(C[+b.dataset.cs].ids,C[+b.dataset.cs].t));
+  el.querySelectorAll('[data-cf]').forEach(b=>b.onclick=()=>{const c=C[+b.dataset.cf],o=$('#cres');previewPlan(c.fix(),o,c.t);o.scrollIntoView({behavior:'smooth'})})}
+/* ---------- планирование ---------- */
+function hPlan(){const el=$('#hp'),W=allRows().filter(a=>!isRes(a.sh)),td=today0(),lastD=r=>{const d=due(r);return d?new Date(d.getFullYear(),d.getMonth(),d.getDate()-1):null};
+  const H=HV.hz||90,mon=[];for(let i=0;i<12;i++)mon.push(new Date(td.getFullYear(),td.getMonth()+i,1));
+  const rowsFor=i=>W.filter(a=>{const d=lastD(a.r);if(!d)return false;if(i<0)return d<td;const m=mon[i];return d>=td&&d.getFullYear()===m.getFullYear()&&d.getMonth()===m.getMonth()});
+  const dk=['КЦ № 6','КЦ № 7'],line=(lab,rows,i)=>{const c=k=>rows.filter(a=>deptKey(a.sh,a.r)===k).length,oth=rows.length-c(dk[0])-c(dk[1]);return`<tr data-pm="${i}"><td>${esc(lab)}</td><td class="n"><b>${rows.length}</b></td><td class="n">${c(dk[0])}</td><td class="n">${c(dk[1])}</td><td class="n">${oth}</td></tr>`};
+  const send=W.filter(a=>{const d=lastD(a.r);return d&&d<=new Date(td.getTime()+H*864e5)}).sort((x,y)=>lastD(x.r)-lastD(y.r));
+  const sum=cnt(W,a=>deptKey(a.sh,a.r)).map(([k])=>k).sort((a,b)=>a.localeCompare(b,'ru',{numeric:true}));
+  const srow=k=>{const l=W.filter(a=>deptKey(a.sh,a.r)===k),c=s=>l.filter(a=>status(a.r).c===s).length;return`<tr><td>${esc(k)}</td><td class="n">${l.length}</td><td class="n">${c('red')}</td><td class="n">${c('yel')}</td><td class="n">${c('grn')}</td><td class="n">${c('')}</td></tr>`};
+  el.innerHTML=`<div class="set"><div class="sl">График поверок на 12 месяцев</div><div class="sub">Срок указан по последнему дню действия. Нажмите на строку — откроется список приборов.</div>
+   <table class="tbl"><tr><th>Период</th><th class="n">Всего</th><th class="n">КЦ 6</th><th class="n">КЦ 7</th><th class="n">прочие</th></tr>${line('Просрочено',rowsFor(-1),-1)}${mon.map((m,i)=>line(m.toLocaleDateString('ru',{month:'long',year:'numeric'}),rowsFor(i),i)).join('')}</table></div>
+  <div class="set"><div class="sl">К отправке на поверку</div><div class="row"><select id="hz"><option value="30">просрочены и истекают за 30 дней</option><option value="60">… за 60 дней</option><option value="90">… за 90 дней</option><option value="180">… за 180 дней</option></select></div>
+   <div class="sub">Приборов: <b>${send.length}</b></div><div class="acts"><button class="g" data-pa="show">Показать в журнале</button><button class="g" data-pa="print">🖨 Печать списка</button><button class="g" data-pa="csv">⬇ CSV (Excel)</button></div></div>
+  <div class="set"><div class="sl">Сводка по подразделениям</div><table class="tbl"><tr><th>Подразделение</th><th class="n">Всего</th><th class="n">Просроч.</th><th class="n">Скоро</th><th class="n">Годны</th><th class="n">Без даты</th></tr>${sum.map(srow).join('')}</table><div class="acts"><button class="g" data-pa="sprint">🖨 Печать сводки</button></div></div>`;
+  $('#hz').value=String(H);$('#hz').onchange=e=>{HV.hz=+e.target.value;hPlan()};
+  el.querySelectorAll('[data-pm]').forEach(tr=>tr.style.cursor='pointer');el.querySelectorAll('[data-pm]').forEach(tr=>tr.onclick=()=>{const i=+tr.dataset.pm,rows=rowsFor(i);if(rows.length)showIds(new Set(rows.map(a=>a.r.id)),i<0?'Просрочено':mon[i].toLocaleDateString('ru',{month:'long',year:'numeric'}))});
+  const pa=k=>el.querySelector(`[data-pa=${k}]`);pa('show').onclick=()=>send.length&&showIds(new Set(send.map(a=>a.r.id)),'К отправке на поверку');
+  pa('print').onclick=()=>printHtml('К отправке на поверку: просрочены и истекают за '+H+' дн.',tableHtml(send));pa('csv').onclick=()=>dlCsv('К_отправке_на_поверку.csv',csvOf(send));
+  pa('sprint').onclick=()=>printHtml('Сводка по подразделениям',`<table><tr><th>Подразделение</th><th>Всего</th><th>Просрочено</th><th>Скоро</th><th>Годны</th><th>Без даты</th></tr>${sum.map(srow).join('')}</table>`)}
