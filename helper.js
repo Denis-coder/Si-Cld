@@ -21,7 +21,7 @@ function resolveDept(v){const m=lc(v).match(/(\d+)/);if(m&&/кц|цех/.test(lc
 function normVal(k,v){v=String(v).trim();
   if(k==='interval'){const m=v.match(/\d+/);return m?m[0]:v}
   if(k==='kind'){const l=lc(v);if(/калибр|^к$/.test(l))return'К';if(/повер|^п$/.test(l))return'П';return v}
-  if(k==='date'||k==='inst')return v.toUpperCase().replace(/\s+/g,'');
+  if(k==='date'||k==='inst'){v=v.replace(/^(?:клейм[а-я]*|дат[а-я]*|значени[а-я]*)\s+/i,'');return v.toUpperCase().replace(/\s+/g,'')}
   if(k==='dept')return resolveDept(v);return v}
 function parseEdit(P,T,t,vs,ve){const f=findField(t,ve);let k=null,old=null,nv=null,selTxt='',mid='';
   const take=from=>{let s=t.slice(from);const lead=s.length-s.trimStart().length;from+=lead;s=t.slice(from);
@@ -75,7 +75,10 @@ function parseCmd(raw){const T=raw.trim(),t=lc(T).replace(/[«»“”]/g,'"');
   else if(/(^|[^а-я])(сколько|посчитай|подсчитай|количество)(?![а-я])/.test(t))P.intent='count';
   else if(/какие\s+изменени|что\s+(?:менял|изменил|делал|добавил|удалил)|кто\s+(?:менял|изменил|добавил|удалил)|история|изменени[а-я\w]+\s+внес|добавлен[а-я\w]*\s+в\s+этом|что\s+нового/.test(t))P.intent='hist';
   else if(/одинаков[а-я\w]+\s+(?:заводск[а-я\w]+\s+)?номер|дубл/.test(t))P.intent='dups';else P.intent='show';
-  if(P.intent!=='hist'&&P.intent!=='dups')parseSel(P,sel);return P}
+  if(P.intent!=='hist'&&P.intent!=='dups'){parseSel(P,sel);const ab=unknownAbbr(T,sel);if(ab&&!P.sheets.length)P.clarify='Не нашёл в таблице лист или объект «'+ab+'». '+(typeof similarSheets==='function'?similarSheets(ab):'Уточните название.')}return P}
+function unknownAbbr(T,sel){const up=(T.match(/[А-ЯЁ]/g)||[]).length,lo=(T.match(/[а-яё]/g)||[]).length;if(up>lo)return'';
+  const known=new Set(['КЦ','ДЯУ','СИ','ГПА','АСУ','ТМ','ПЭБ','ОГ','АВО']);Object.keys(S.sheets).forEach(n=>n.split(/[\s\-_.,]+/).forEach(w=>known.add(w.toUpperCase())));allRows().forEach(a=>{const d=String(a.r.dept||'').toUpperCase().match(/[А-ЯЁ]{3,}/g);if(d)d.forEach(w=>known.add(w))});
+  const bad=[...new Set(T.match(/[А-ЯЁ]{3,}/g)||[])].filter(w=>!known.has(w)&&lc(sel).includes(lc(w)));return bad[0]||''}
 function rowOk(P,sh,r){const ks=keysOf(sh);
   if(P.kinds.length&&!P.kinds.some(k=>kindOk(k,r)))return false;
   if(P.dept&&!(deptNo(r)===P.dept||new RegExp('кц\\s*'+P.dept+'(?!\\d)').test(lc(sh))))return false;
@@ -87,7 +90,7 @@ function rowOk(P,sh,r){const ks=keysOf(sh);
   if(P.until){const d=due(r);if(!d)return false;if(new Date(d.getFullYear(),d.getMonth(),d.getDate()-1)>P.until)return false}
   return true}
 const hasSel=P=>P.kinds.length||P.dept||P.sheets.length||P.status||P.conds.length||P.empties.length||P.until||P.all;
-function describe(P){const a=[];
+function describe(P){const a=[];if(P.ai)a.push('ИИ');
   a.push(P.kinds.length?P.kinds.map(k=>KIND_NAMES[k]).join(' + '):'все приборы');
   if(P.dept)a.push('подразделение КЦ № '+P.dept);if(P.sheets.length)a.push('листы: '+P.sheets.join(', '));
   if(P.status)a.push({red:'просроченные',yel:'скоро истекает',grn:'годные',none:'без даты'}[P.status]);
@@ -133,15 +136,19 @@ function showEdit(P,out){
   if(!P.edit){out.innerHTML=`<div class="set"><b>Не понял, что и на что менять.</b><div class="sub">Формулы: «Поменяй у всех манометров КЦ 7 межповерочный интервал с 12 на 6», «Во всех термометрах ГПА 61 измени место установки на насосная № 2», «У манометров с заводскими номерами, начинающимися на 123, измени подразделение на КЦ 6», «Везде, где указан интервал 12, замени его на 6, но только у манометров».</div></div>`;return}
   if(!hasSel(P)){out.innerHTML='<div class="set"><b>Уточните, у каких приборов менять.</b><div class="sub">Укажите вид, подразделение, лист или условие. Чтобы изменить всё, напишите «у всех приборов».</div></div>';return}
   previewPlan(planEdit(P),out,describe(P),P.edit)}
-function previewPlan(plan,out,desc,E){HV.plan=plan;const n=plan.ch.length+plan.dels.length;
-  out.innerHTML=`<div class="set"><div class="sl">Предпросмотр — данные пока не изменены</div><div class="sub">Понял так: ${esc(desc)}${E?`<br>Поле «${esc(ALL[E.k])}»: ${E.old!=null?'«'+esc(E.old)+'» → ':'→ '}<b>«${esc(E.nv)}»</b>${E.k==='interval'&&!(S.cfg&&S.cfg.intervalMode==='table')?'<br><b class="warn">Внимание: сейчас срок считается «По правилам», поэтому столбец интервала на сроки не влияет. Чтобы он учитывался, включите режим «По столбцу таблицы» на «Журнале».</b>':''}`:''}</div>
-   <div class="tcs" style="margin:8px 0"><span class="tc">найдено приборов <b>${plan.found??n}</b></span><span class="tc">изменится <b>${n}</b></span>${plan.same?`<span class="tc">уже так <b>${plan.same}</b></span>`:''}${plan.na?`<span class="tc">нет такого поля (резерв) <b>${plan.na}</b></span>`:''}</div>
-   ${n?`<table class="tbl"><tr><th>Прибор</th><th>Было → станет</th></tr>${plan.ch.slice(0,12).map(c=>`<tr><td>${esc(c.r?c.r.type:'')} №${esc(c.r?c.r.sn:'')}<br><small>${esc(c.s)}</small></td><td>«${esc(c.o)}» → «${esc(c.n)}»</td></tr>`).join('')}${plan.dels.slice(0,12).map(d=>`<tr><td>${esc(d.r.type)} №${esc(d.r.sn)}<br><small>${esc(d.s)}</small></td><td>удалить запись</td></tr>`).join('')}</table>${n>12?`<p class="sub">…и ещё ${n-12}</p>`:''}
-   ${n>200?'<p class="warn"><b>Изменений много — проверьте условия ещё раз.</b></p>':''}<div class="acts"><button id="pok">Подтвердить (${n})</button><button class="g" id="pno">Отмена</button></div>`:'<p class="sub">Менять нечего.</p>'}</div>`;
+function previewPlan(plan,out,desc,E){HV.plan=plan;const n=plan.ch.length+plan.dels.length+(plan.adds||[]).length;
+  const warnInt=E&&E.k==='interval'&&!(S.cfg&&S.cfg.intervalMode==='table')?'<br><b class="warn">Внимание: сейчас срок считается «По правилам», поэтому столбец интервала на сроки не влияет. Чтобы он учитывался, включите режим «По столбцу таблицы» на «Журнале».</b>':'';
+  const aiWarn=HV.aiNote&&E?'<br><b class="warn">Команду разобрал ИИ — внимательно проверьте, что и у каких приборов изменится.</b>':'';
+  const eLine=E?`<br>Поле «${esc(ALL[E.k])}»: ${E.old!=null?'«'+esc(E.old)+'» → ':'→ '}<b>«${esc(E.nv)}»</b>${warnInt}`:'';
+  const body=plan.lines?`<div>${plan.lines.map(l=>`<div class="hist">${esc(l)}</div>`).join('')}</div>`
+    :`<table class="tbl"><tr><th>Прибор</th><th>Было → станет</th></tr>${plan.ch.slice(0,12).map(c=>`<tr><td>${esc(c.r?c.r.type:'')} №${esc(c.r?c.r.sn:'')}<br><small>${esc(c.s)}</small></td><td>«${esc(c.o)}» → «${esc(c.n)}»</td></tr>`).join('')}${plan.dels.slice(0,12).map(d=>`<tr><td>${esc(d.r.type)} №${esc(d.r.sn)}<br><small>${esc(d.s)}</small></td><td>удалить запись</td></tr>`).join('')}</table>${n>12?`<p class="sub">…и ещё ${n-12}</p>`:''}`;
+  out.innerHTML=`<div class="set"><div class="sl">Предпросмотр — данные пока не изменены</div><div class="sub">Понял так: ${esc(desc)}${aiWarn}${eLine}</div>
+   <div class="tcs" style="margin:8px 0"><span class="tc">найдено приборов <b>${plan.found??n}</b></span><span class="tc">${plan.lines?'записей в таблице':'изменится'} <b>${n}</b></span>${plan.same?`<span class="tc">уже так <b>${plan.same}</b></span>`:''}${plan.na?`<span class="tc">нет такого поля (резерв) <b>${plan.na}</b></span>`:''}</div>
+   ${n?`${body}${n>200?'<p class="warn"><b>Изменений много — проверьте условия ещё раз.</b></p>':''}<div class="acts"><button id="pok">Подтвердить (${n})</button><button class="g" id="pno">Отмена</button></div>`:'<p class="sub">Менять нечего.</p>'}</div>`;
   const ok=out.querySelector('#pok');if(ok){ok.onclick=()=>runPlan(plan,out);out.querySelector('#pno').onclick=()=>{out.innerHTML=''}}}
-async function runPlan(plan,out){if(!S.me.admin)return alert('Только администратор');out.innerHTML='<p class="sub">Выполняю…</p>';
+async function runPlan(plan,out){if(!S.me.admin&&!plan.userOk)return alert('Только администратор');out.innerHTML='<p class="sub">Выполняю…</p>';
   try{await loadAll();const by=new Map();plan.ch.forEach(c=>{const key=c.s+'|'+c.id;if(!by.has(key))by.set(key,{op:'upd',sheet:c.s,id:c.id,row:{},was:{}});by.get(key).row[c.k]=c.n;by.get(key).was[c.k]=c.o});
-    const list=[...by.values()];plan.dels.forEach(d=>list.push({op:'del',sheet:d.s,id:d.id}));
+    const list=[...by.values()];plan.dels.forEach(d=>list.push({op:'del',sheet:d.s,id:d.id}));(plan.adds||[]).forEach(a=>list.push({op:'add',sheet:a.s,nid:a.id,row:a.row}));
     await ops(list,{bid:'b'+Date.now().toString(36),cmd:plan.title});HV.plan=null;
     out.innerHTML='<div class="set"><b class="ok">✓ Готово.</b> Изменения записаны в общую таблицу и в историю. Передумали — нажмите «Отменить последнюю массовую операцию» на вкладке «Команда».</div>'}catch(e){out.innerHTML='<p class="warn">'+esc(e.message)+'</p>'}}
 async function lastBulk(){let dir=[];try{dir=harr(await g('/contents/data/history'))}catch{}const files=dir.map(f=>f.name).sort().reverse().slice(0,2);let E=[];for(const f of files)E.push(...((await rd('data/history/'+f)).json||[]));
@@ -154,20 +161,18 @@ async function undoLast(out){try{const e=await lastBulk();if(!e)return alert('Н
   (e.add||[]).forEach(a=>{if((S.sheets[a.s]||[]).some(r=>r.id===a.id))list.push({op:'del',sheet:a.s,id:a.id})});
   await ops(list,{bid:'u'+Date.now().toString(36),cmd:'Отмена: '+e.cmd,of:e.bid});
   if(out)out.innerHTML=`<div class="set"><b class="ok">✓ Операция отменена.</b>${skipped?` Пропущено ${skipped} записей: их уже изменили после операции.`:''}</div>`}catch(x){alert(x.message)}}
-async function runCmd(v){const out=$('#cres');out.innerHTML='<p class="sub">Анализирую…</p>';
-  try{await loadAll();const P=parseCmd(v);if(P.intent==='hist')return showHist(P,out);if(P.intent==='dups'){HV.seg='chk';return drawHelper()}if(P.intent==='edit')return showEdit(P,out);showFind(P,out)}catch(e){out.innerHTML='<p class="warn">'+esc(e.message)+'</p>'}}
 /* ---------- вкладка «Помощник» ---------- */
 function drawHelper(){
   app.innerHTML=`<main><div class="hd"><h1>Помощник</h1><small>команды, проверка базы и планирование · всё считается на вашем телефоне, данные никуда не уходят</small></div>
   <div class="seg" style="margin:6px 0 12px">${[['cmd','Команда'],['chk','Проверка'],['plan','Планирование']].map(([k,l])=>`<button class="${HV.seg===k?'on':''}" data-hs="${k}">${l}</button>`).join('')}</div><div id="hp"></div></main>${bar()}`;
   wireBar();document.querySelectorAll('[data-hs]').forEach(b=>b.onclick=()=>{HV.seg=b.dataset.hs;drawHelper()});({cmd:hCmd,chk:hChk,plan:hPlan}[HV.seg])()}
 function hCmd(){const el=$('#hp');
-  el.innerHTML=`<div class="set"><div class="sl">Напишите команду обычными словами</div><input id="cmd" placeholder="Например: покажи просроченные манометры КЦ 7" value="${esc(HV.last)}"><div class="row"><button id="cgo">Выполнить</button></div>
+  el.innerHTML=`<div class="set"><div class="sl">Напишите команду обычными словами</div><input id="cmd" placeholder="Например: покажи просроченные манометры КЦ 7" value="${esc(HV.last)}"><div class="row"><button id="cgo">Выполнить</button></div><div class="row"><button class="g" id="cph">📎 Фото приборов с QR</button></div><input type="file" id="cfi" accept="image/*" multiple hidden>${aiUrl()?`<label class="sub" style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="aiall" style="width:auto" ${HV.aiAlways?'checked':''}> ✨ ИИ подключён: всегда спрашивать ИИ (иначе — только если встроенный разбор не справился)</label>`:'<div class="sub">ИИ не подключён (администратор: «Люди» → «ИИ-помощник»).</div>'}
   <div class="sub">Поиск и отчёты — для всех. Изменения сначала показываются в предпросмотре и записываются только после «Подтвердить» (администратор); последнюю массовую операцию можно отменить.</div></div>
   <div class="sub" style="margin:4px 4px 6px">Примеры (нажмите, чтобы подставить):</div><div class="tcs" style="margin-bottom:12px">${EXAMPLES.map((x,i)=>`<button class="tc" data-ex="${i}" style="text-align:left">${esc(x)}</button>`).join('')}</div>
   <div id="cres"></div>${S.me.admin?'<div class="set"><div class="sl">Отмена</div><button class="g" id="cun" style="width:100%">↶ Отменить последнюю массовую операцию</button></div>':''}`;
   const go=()=>{HV.last=$('#cmd').value;if(HV.last.trim())runCmd(HV.last)};$('#cgo').onclick=go;$('#cmd').onkeydown=e=>{if(e.key==='Enter')go()};
-  el.querySelectorAll('[data-ex]').forEach(b=>b.onclick=()=>{$('#cmd').value=EXAMPLES[+b.dataset.ex];$('#cmd').focus()});const u=$('#cun');if(u)u.onclick=()=>undoLast($('#cres'))}
+  el.querySelectorAll('[data-ex]').forEach(b=>b.onclick=()=>{$('#cmd').value=EXAMPLES[+b.dataset.ex];$('#cmd').focus()});const u=$('#cun');if(u)u.onclick=()=>undoLast($('#cres'));$('#cph').onclick=()=>$('#cfi').click();$('#cfi').onchange=e=>{const f=[...e.target.files];e.target.value='';photoStart(f)};const ai=$('#aiall');if(ai)ai.onchange=()=>HV.aiAlways=ai.checked}
 /* ---------- проверка базы ---------- */
 function runChecks(){const A=allRows(),W=A.filter(a=>!isRes(a.sh)),out=[];const ids=l=>new Set(l.map(a=>a.r.id));
   const key=a=>norm(a.r.type)+'|'+norm(a.r.sn),good=A.filter(a=>!PH.test(String(a.r.sn).trim()));
