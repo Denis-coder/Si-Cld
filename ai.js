@@ -11,15 +11,15 @@ async function callAI(mode,text,ctx){const url=aiUrl();if(!url)throw new Error('
   catch(e){if(e.name==='AbortError')throw new Error('ИИ не ответил за 40 секунд');if(e instanceof TypeError)throw new Error('не удалось связаться с ИИ (сеть или блокировка)');throw e}
   finally{clearTimeout(tm)}}
 function aiCtx(){const rows=allRows(),uq=(k,n)=>[...new Set(rows.map(a=>String(a.r[k]||'').trim()).filter(Boolean))].slice(0,n);
-  return{today:new Date().toISOString().slice(0,10),sheets:Object.keys(S.sheets).filter(n=>!isRes(n)),res:Object.keys(S.sheets).filter(isRes),depts:uq('dept',12),types:uq('type',40)}}
+  return{today:new Date().toISOString().slice(0,10),sheets:Object.keys(S.sheets).filter(n=>!isRes(n)),res:Object.keys(S.sheets).filter(isRes),depts:uq('dept',12),types:uq('type',40),prev:HV.prevText||''}}
 function similarSheets(name){const bg=s=>{s=lc(s).replace(/\s+/g,'');const a=new Set();for(let i=0;i<s.length-1;i++)a.add(s.slice(i,i+2));return a},b=bg(name);
   const sc=Object.keys(S.sheets).filter(n=>!isRes(n)).map(n=>{let m=0;bg(n).forEach(x=>{if(b.has(x))m++});return[n,m]}).filter(x=>x[1]>0).sort((x,y)=>y[1]-x[1]).slice(0,4).map(x=>x[0]);
   return sc.length?'Возможно, вы имели в виду: '+sc.join(', ')+'. Уточните команду.':'Укажите название листа так, как оно в таблице.'}
 /* ответ ИИ → обычный разобранный запрос; всё лишнее и неизвестное отбрасывается */
-function aiToP(j,raw){j=j||{};const P={raw,_T:raw,intent:'show',kinds:[],dept:null,sheets:[],status:null,scope:'work',conds:[],empties:[],until:null,group:null,edit:null,all:false,ai:true,clarify:''};
+function aiToP(j,raw){j=j||{};const P={raw,_T:raw,intent:'show',kinds:[],depts:[],rest:[],sheets:[],status:null,scope:'work',conds:[],empties:[],until:null,group:null,edit:null,all:false,ai:true,clarify:'',aiAsk:''};
   const it=String(j.intent||'');P.intent=it==='history'?'hist':['show','count','edit'].includes(it)?it:'show';if(it==='unknown')P.intent='show';
   P.kinds=(Array.isArray(j.kinds)?j.kinds:[]).filter(k=>KIND_NAMES[k]);
-  const dm=String(j.dept||'').match(/\d+/);if(dm)P.dept=dm[0];
+  P.depts=[...new Set(String(j.dept||'').match(/\d+/g)||[])];
   const bad=[];(Array.isArray(j.sheets)?j.sheets:[]).forEach(s=>{const n=Object.keys(S.sheets).find(x=>lc(x).replace(/\s+/g,'')===lc(s).replace(/\s+/g,''));n?P.sheets.push(n):bad.push(String(s))});
   if(bad.length)P.clarify='Не нашёл лист «'+bad.join('», «')+'». '+similarSheets(bad[0]);
   if(['red','yel','grn','none'].includes(j.status))P.status=j.status;if(['work','res','all'].includes(j.scope))P.scope=j.scope;
@@ -29,17 +29,19 @@ function aiToP(j,raw){j=j||{};const P={raw,_T:raw,intent:'show',kinds:[],dept:nu
   if(['dept','type','sheet'].includes(j.group))P.group=j.group;
   if(j.edit&&ALL[j.edit.k]&&String(j.edit.nv||'').trim()){const k=j.edit.k,old=String(j.edit.old||'').trim();P.edit={k,old:old?normVal(k,old):null,nv:normVal(k,String(j.edit.nv))};if(P.edit.old!=null)P.conds.push({k,mode:'eq',v:P.edit.old});P.intent='edit'}
   else if(P.intent==='edit'&&!P.clarify)P.clarify=String(j.clarify||'Не понял, какое поле и на какое значение менять. Уточните команду.').slice(0,300);
-  if(j.clarify&&!P.clarify)P.clarify=String(j.clarify).slice(0,300);return P}
-const understood=P=>P.intent==='hist'||P.intent==='dups'||((P.intent==='show'||P.intent==='count')&&hasSel(P))||(P.intent==='edit'&&P.edit&&hasSel(P));
-async function runCmd(v){const out=$('#cres');out.innerHTML='<p class="sub">Анализирую…</p>';HV.aiNote=false;
-  try{await loadAll();let P=parseCmd(v),aiErr='';
+  if(j.clarify)P.aiAsk=String(j.clarify).slice(0,300);return P}
+const understood=P=>(P.rest||[]).length<2&&(P.intent==='hist'||P.intent==='dups'||((P.intent==='show'||P.intent==='count')&&hasSel(P))||(P.intent==='edit'&&P.edit&&hasSel(P)));
+async function runCmd(v){const out=newEx(v);HV.aiNote=false;
+  try{await loadAll();let P=parseCmd(v),aiErr='';const sh=p=>p.intent==='show'||p.intent==='count',wantMerge=p=>HV.prev&&sh(p)&&!p.clarify&&(REFINE.test(v)||(!hasSel(p)&&(p.intent==='count'||/(^|[^а-я])(их|них|эти|этих|таких|такие)(?![а-я])/i.test(v))));   // уточнение прошлого запроса — только по явному признаку
+    if(wantMerge(P))P=mergeP(HV.prev,P);
     if((!understood(P)||HV.aiAlways)&&aiUrl()){out.innerHTML='<p class="sub">✨ Спрашиваю ИИ…</p>';
-      try{const j=await callAI('command',v,aiCtx());P=aiToP(j.result,v);HV.aiNote=true}catch(e){aiErr=e.message}}
-    if(P.clarify){out.innerHTML=`<div class="set"><b>Нужно уточнение</b><div class="sub" style="margin-top:6px">${esc(P.clarify)}</div></div>`;return}
-    if(P.intent==='hist')return showHist(P,out);if(P.intent==='dups'){HV.seg='chk';return drawHelper()}
-    if(P.intent==='edit')showEdit(P,out);else showFind(P,out);
-    if(aiErr)out.insertAdjacentHTML('afterbegin',`<p class="sub">✨ ИИ не помог: ${esc(aiErr)}</p>`)}
-  catch(e){out.innerHTML='<p class="warn">'+esc(e.message)+'</p>'}}
+      try{const j=await callAI('command',v,aiCtx());let P2=aiToP(j.result,v);if(wantMerge(P2))P2=mergeP(HV.prev,P2);P=P2;HV.aiNote=true}catch(e){aiErr=e.message}}
+    if(P.aiAsk&&sh(P)&&!hasSel(P)&&!P.clarify)P.clarify=P.aiAsk;   // вопрос ИИ принимаем только если запрос совсем не ясен
+    if(P.clarify){out.innerHTML=`<div class="set"><b>Нужно уточнение</b><div class="sub" style="margin-top:6px">${esc(P.clarify)}</div></div>`;scrollEx(out);return}
+    if(P.intent==='dups'){HV.seg='chk';return drawHelper()}
+    if(P.intent==='hist')await showHist(P,out);else if(P.intent==='edit')showEdit(P,out);else{showFind(P,out);if(hasSel(P)){HV.prev=P;HV.prevText=v}}
+    if(aiErr)out.insertAdjacentHTML('afterbegin',`<p class="sub">✨ ИИ не помог: ${esc(aiErr)}</p>`);scrollEx(out)}
+  catch(e){out.innerHTML='<p class="warn">'+esc(e.message)+'</p>';scrollEx(out)}}
 /* ---------- настройка ИИ (вкладка «Люди», администратор) ---------- */
 function aiSettings(){const el=$('#aiset');if(!el)return;
   el.innerHTML=`<div class="set"><div class="sl">✨ ИИ-помощник (Cloudflare)</div><div class="sub">Адрес вашего Worker (инструкция в README). ИИ только разбирает текст команд и подбирает места; данные меняются после подтверждения пользователя.</div><div class="row"><input id="aiu" placeholder="https://si-ai.ваше-имя.workers.dev" value="${esc(aiUrl())}" autocapitalize="none"></div><div class="acts"><button id="ais">Сохранить</button><button class="g" id="ait">Проверить связь</button></div><div id="aist" class="sub" style="margin-top:8px"></div></div>`;
@@ -58,14 +60,14 @@ async function decodeImg(file){const texts=new Set(),bmp=await createImageBitmap
   region(0,0,W,H,1);   // весь кадр: найденный код закрашивается и поиск идёт дальше
   for(const n of[2,3]){const tw=W/n,th=H/n;for(let i=0;i<=2*(n-1);i++)for(let j=0;j<=2*(n-1);j++)region(i*tw/2,j*th/2,tw,th,Math.min(2,1600/Math.max(tw,th)))}   // фрагменты — для мелких кодов
   return[...texts]}
-async function photoStart(files){const out=$('#cres');if(!files.length)return;out.innerHTML='<p class="sub">Читаю QR на фото…</p>';
+async function photoStart(files){const out=$('#cphoto');if(!files.length)return;out.innerHTML='<p class="sub">Читаю QR на фото…</p>';
   try{await loadAll();const devs=[],seen=new Set(),unk=[];let k=0;
     for(const f of files){out.innerHTML=`<p class="sub">Читаю фото ${++k} из ${files.length}…</p>`;const texts=await decodeImg(f);
       for(const t of texts){if(seen.has(t))continue;seen.add(t);const q=parseQR(t),c=pick(q);
         if(c){if(!devs.some(d=>d.row&&d.row.id===c.r.id))devs.push({q,row:c.r,sh:c.sh,res:isRes(c.sh)})}
         else if(q.sn&&q.type)devs.push({q,row:null,sh:null,res:false,isNew:true});else unk.push(t)}}
     if(!devs.length){out.innerHTML=`<div class="set"><b>На фото не нашлось QR-кодов приборов.</b><div class="sub">${unk.length?'Прочитано кодов не из нашей системы: '+unk.length+'. ':''}Снимите ближе и ровнее, по 3–6 приборов в кадре, без бликов.</div></div>`;return}
-    HV.ph={devs,unk,sheet:'',asg:{},oldTo:'reserve',text:''};renderPhoto(out)}catch(e){out.innerHTML='<p class="warn">'+esc(e.message)+'</p>'}}
+    HV.ph={devs,unk,sheet:'',asg:{},oldTo:'reserve',text:''};renderPhoto(out);out.scrollIntoView({behavior:'smooth',block:'start'})}catch(e){out.innerHTML='<p class="warn">'+esc(e.message)+'</p>'}}
 function guessSheet(ph){const W=Object.keys(S.sheets).filter(n=>!isRes(n));let best=null,bs=-1;
   W.forEach(n=>{let s=0;S.sheets[n].forEach(r=>ph.devs.forEach(d=>{if(norm(r.type)===norm(d.q.type||(d.row&&d.row.type)))s++}));if(s>bs){bs=s;best=n}});return best||W[0]}
 const devLabel=d=>`${d.q.name||(d.row&&d.row.name)||''} ${d.q.type||(d.row&&d.row.type)||''} №${d.q.sn||(d.row&&d.row.sn)||'б/н'}`.trim();

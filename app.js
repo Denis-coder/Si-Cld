@@ -1,4 +1,4 @@
-/* Учёт СИ · версия 6.1 */
+/* Учёт СИ · версия 6.2 */
 'use strict';
 const F=[['name','Наименование'],['type','Тип'],['sn','Заводской номер'],['year','Год выпуска'],['range','Диапазон измерений'],['cls','Класс точности'],['place','Место установки СИ'],['object','Объект установки'],['dept','Подразделение'],['inst','Дата установки'],['interval','Межповерочный интервал, мес.'],['date','Дата последней поверки / калибровки'],['kind','Поверка (П) / Калибровка (К)']];
 const $=s=>document.querySelector(s),app=$('#app');
@@ -123,7 +123,7 @@ async function start(){try{S.tab='j';await loadAll();draw();if(S.me.admin&&!(awa
     if(c&&c.every(m=>localStorage['si_c_'+m.file])&&!S.sheets.length){S.index=c;S.sheets=Object.fromEntries(c.map(m=>[m.name,JSON.parse(localStorage['si_c_'+m.file]).rows]));draw();alert('Нет связи с GitHub — показаны данные, сохранённые на телефоне. Изменить таблицу сейчас нельзя.')}else alert(e.message)}}
 document.addEventListener('visibilitychange',async()=>{if(document.visibilityState==='visible'&&S.me&&!S.open&&S.tab!=='p'&&!document.querySelector('.modal')&&Date.now()-(S.lt||0)>20000){try{await loadAll();draw()}catch{}}});
 /* ---------- основной экран ---------- */
-const VER='6.1';
+const VER='6.2';
 const WORK=()=>Object.keys(S.sheets).filter(n=>!isRes(n)),RESV=()=>Object.keys(S.sheets).filter(isRes);
 const inRes=()=>S.cur==='#res'||(S.cur!=='*'&&isRes(S.cur));
 const items=()=>Object.entries(S.sheets).flatMap(([sh,rows])=>(S.cur==='@all'||(S.cur==='*'?!isRes(sh):S.cur==='#res'?isRes(sh):S.cur===sh))?rows.map(r=>({sh,r})):[]);

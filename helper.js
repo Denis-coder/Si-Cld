@@ -1,6 +1,13 @@
 /* Помощник · версия 6.0 — команды, проверка базы, планирование.
    Всё считается на телефоне по заложенным правилам: внешних сервисов и платных API нет, данные наружу не уходят. */
 const HV={seg:'cmd',last:''};
+const REFINE=/^\s*(а|и|ещё|еще|теперь|только|из них|среди них|то же|уточни|добавь|сузь|кроме)(?![а-я])/i;
+function mergeP(prev,cur){const M={...prev,raw:cur.raw,_T:cur.raw,ai:cur.ai,intent:cur.intent==='count'?'count':'show',edit:null,clarify:'',aiAsk:''};
+  if(cur.kinds.length)M.kinds=cur.kinds;if(cur.depts.length)M.depts=cur.depts;if(cur.sheets.length)M.sheets=cur.sheets;if(cur.status)M.status=cur.status;if(cur.scope!=='work')M.scope=cur.scope;
+  if(cur.conds.length)M.conds=[...prev.conds.filter(c=>!cur.conds.some(x=>x.k===c.k)),...cur.conds];if(cur.empties.length)M.empties=[...new Set([...prev.empties,...cur.empties])];
+  if(cur.until)M.until=cur.until;if(cur.group)M.group=cur.group;return M}
+function newEx(q){const ex=document.createElement('div');ex.className='ex';ex.innerHTML=`<div class="qb">${esc(q)}</div><div class="ab"><p class="sub">Анализирую…</p></div>`;$('#cres').appendChild(ex);ex.scrollIntoView({behavior:'smooth',block:'start'});return ex.querySelector('.ab')}
+const scrollEx=a=>{const e=a&&a.closest&&a.closest('.ex');if(e)e.scrollIntoView({behavior:'smooth',block:'start'})};
 const harr=d=>Array.isArray(d)?d:(d&&d.entries)||[];
 const lc=s=>String(s||'').toLowerCase().replace(/ё/g,'е');
 const PH=/^(б\/н|бн|отсутствует|заглушка|нет|-|—|)$/i;
@@ -49,7 +56,7 @@ function parseSel(P,s){let w=' '+s+' ';const eat=(re,fn)=>{w=w.replace(re,(...a)
   eat(/до\s+конца\s+года/,()=>P.until=new Date(td.getFullYear(),11,31));eat(/до\s+конца\s+месяца|в\s+этом\s+месяце/,()=>P.until=new Date(td.getFullYear(),td.getMonth()+1,0));
   eat(/на\s+этой\s+неделе/,()=>P.until=new Date(td.getFullYear(),td.getMonth(),td.getDate()+7));
   eat(/(?:в\s+течение|в\s+ближайшие|за\s+ближайшие|через|ближайшие)\s+(\d+)\s*(дн[а-я\w]*|недел[а-я\w]*|мес[а-я\w]*)/,(m,n,u)=>{n=+n;P.until=/^дн/.test(u)?new Date(td.getFullYear(),td.getMonth(),td.getDate()+n):/^нед/.test(u)?new Date(td.getFullYear(),td.getMonth(),td.getDate()+7*n):new Date(td.getFullYear(),td.getMonth()+n,td.getDate())});
-  eat(/(?:кц|цех[а-я\w]*)\s*(?:№|n)?\s*(\d+)|(\d+)\s*[-–]?\s*(?:й|го|м|ом)?\s*(?:цех[а-я\w]*|кц)(?![а-я])/,(m,a,b)=>P.dept=a||b);
+  for(const re of[/(?:кц|цех[а-я\w]*)\s*(?:№|n)?\s*\d+(?:\s*[-–]?\s*(?:й|го|м|ом|х|ых)?\s*(?:,|и|или|\/)\s*(?:(?:кц|цех[а-я\w]*)\s*(?:№|n)?\s*)?\d+)*/g,/\d+(?:\s*[-–]?\s*(?:й|го|м|ом|х|ых)?\s*(?:,|и|или|\/)\s*\d+)*\s*[-–]?\s*(?:й|го|м|ом|х|ых)?\s*(?:цех[а-я\w]*|кц)(?![а-я])/g])eat(re,m=>{(m.match(/\d+/g)||[]).forEach(n=>{if(!P.depts.includes(n))P.depts.push(n)})});   // «КЦ 6 и 7», «6 и 7 цехов», «КЦ 6, КЦ 7»
   for(const n of Object.keys(S.sheets)){const nm=lc(n).trim();if(nm.length<3)continue;const re=new RegExp('(^|[^а-я0-9])'+nm.replace(/[.*+?^${}()|[\]\\]/g,'\\$&').replace(/\s+/g,'\\s*')+'(?![а-я0-9])');if(re.test(w)){P.sheets.push(n);w=w.replace(re,m=>' '.repeat(m.length))}}
   const ts=w.replace(/термоманометр[а-я\w]*/g,' ').replace(/термометр[а-я\w]*\s+манометрическ[а-я\w]*|манометрическ[а-я\w]*\s+термометр[а-я\w]*/g,' ');
   if(/термоманометр/.test(w))P.kinds.push('termomano');if(/манометрическ/.test(w))P.kinds.push('manotherm');if(/биметалл/.test(w))P.kinds.push('bimetal');
@@ -67,10 +74,14 @@ function parseSel(P,s){let w=' '+s+' ';const eat=(re,fn)=>{w=w.replace(re,(...a)
       const vv=vm[2].trim(),md=vm[1]?(/начинающ/.test(vm[1])?'starts':/заканчивающ/.test(vm[1])?'ends':/содерж/.test(vm[1])?'contains':'eq'):(['interval','year','cls','kind','date','inst','sn'].includes(k)?'eq':'contains');
       const rawV=P._T.slice(e+vm[0].indexOf(vm[2]),e+vm[0].indexOf(vm[2])+vm[2].length-(vm[2].length-vv.length));
       P.conds.push({k,mode:md,v:k==='interval'?normVal(k,vv):vv});used.push([s,e+vm[0].length])}}
+  used.forEach(u=>{w=w.slice(0,u[0])+' '.repeat(u[1]-u[0])+w.slice(u[1])});
+  w=w.replace(/(?:термоманометр|манометр|термометр|биметалл|электроконтакт)[а-я\w]*/g,' ');
+  P.rest=w.split(/[^а-яa-z0-9]+/).filter(x=>x.length>=4&&!STOP.has(x));
 }
+const STOP=new Set('покажи показать покажите найди найти выведи вывести отобрази дай дайте список сформируй сформировать сколько посчитай подсчитай количество мне нам пожалуйста приборы приборов прибор приборам средства средств измерений поверки поверка поверку поверить калибровки калибровка калибровку нужно надо нужны пора которые которых который какие какой какая какое есть этих таких такие только также ещё еще чтобы если когда после перед между рабочих рабочие листы листов лист всех все всё всего сейчас сегодня данных данные базе базы таблице таблицы'.split(' '));
 const EDIT_VERB=/(^|[^а-я])(поменяй|поменять|замени|заменить|измени|изменить|установи|установить|поставь|поставить|задай|задать|присвой|присвоить|смени|сменить|исправь|исправить|обнови|обновить|впиши|вписать|проставь|проставить)(?![а-я])/;
 function parseCmd(raw){const T=raw.trim(),t=lc(T).replace(/[«»“”]/g,'"');
-  const P={raw:T,_T:T,intent:'',kinds:[],dept:null,sheets:[],status:null,scope:'work',conds:[],empties:[],until:null,group:null,edit:null,all:false};let sel=t;const vm=EDIT_VERB.exec(t);
+  const P={raw:T,_T:T,rest:[],intent:'',kinds:[],depts:[],sheets:[],status:null,scope:'work',conds:[],empties:[],until:null,group:null,edit:null,all:false};let sel=t;const vm=EDIT_VERB.exec(t);
   if(vm){P.intent='edit';const vs=vm.index+vm[1].length;sel=parseEdit(P,T,t,vs,vs+vm[2].length)}
   else if(/(^|[^а-я])(сколько|посчитай|подсчитай|количество)(?![а-я])/.test(t))P.intent='count';
   else if(/какие\s+изменени|что\s+(?:менял|изменил|делал|добавил|удалил)|кто\s+(?:менял|изменил|добавил|удалил)|история|изменени[а-я\w]+\s+внес|добавлен[а-я\w]*\s+в\s+этом|что\s+нового/.test(t))P.intent='hist';
@@ -81,7 +92,7 @@ function unknownAbbr(T,sel){const up=(T.match(/[А-ЯЁ]/g)||[]).length,lo=(T.ma
   const bad=[...new Set(T.match(/[А-ЯЁ]{3,}/g)||[])].filter(w=>!known.has(w)&&lc(sel).includes(lc(w)));return bad[0]||''}
 function rowOk(P,sh,r){const ks=keysOf(sh);
   if(P.kinds.length&&!P.kinds.some(k=>kindOk(k,r)))return false;
-  if(P.dept&&!(deptNo(r)===P.dept||new RegExp('кц\\s*'+P.dept+'(?!\\d)').test(lc(sh))))return false;
+  if(P.depts.length&&!P.depts.some(d=>deptNo(r)===d||new RegExp('кц\\s*'+d+'(?!\\d)').test(lc(sh))))return false;
   if(P.sheets.length&&!P.sheets.includes(sh))return false;
   if(P.status){const c=status(r).c;if(P.status==='none'?c!=='':c!==P.status)return false}
   for(const e of P.empties)if(!ks.includes(e)||String(r[e]||'').trim())return false;
@@ -89,10 +100,10 @@ function rowOk(P,sh,r){const ks=keysOf(sh);
     if(c.mode==='eq'){if(v!==w)return false}else if(c.mode==='starts'){if(!v.startsWith(w))return false}else if(c.mode==='ends'){if(!v.endsWith(w))return false}else if(!lc(r[c.k]).includes(lc(c.v).trim()))return false}
   if(P.until){const d=due(r);if(!d)return false;if(new Date(d.getFullYear(),d.getMonth(),d.getDate()-1)>P.until)return false}
   return true}
-const hasSel=P=>P.kinds.length||P.dept||P.sheets.length||P.status||P.conds.length||P.empties.length||P.until||P.all;
+const hasSel=P=>P.kinds.length||P.depts.length||P.sheets.length||P.status||P.conds.length||P.empties.length||P.until||P.all;
 function describe(P){const a=[];if(P.ai)a.push('ИИ');
   a.push(P.kinds.length?P.kinds.map(k=>KIND_NAMES[k]).join(' + '):'все приборы');
-  if(P.dept)a.push('подразделение КЦ № '+P.dept);if(P.sheets.length)a.push('листы: '+P.sheets.join(', '));
+  if(P.depts.length)a.push('подразделения: КЦ № '+P.depts.join(', '));if(P.sheets.length)a.push('листы: '+P.sheets.join(', '));
   if(P.status)a.push({red:'просроченные',yel:'скоро истекает',grn:'годные',none:'без даты'}[P.status]);
   P.conds.forEach(c=>a.push(`${ALL[c.k]} ${{eq:'=',starts:'начинается с',ends:'заканчивается на',contains:'содержит'}[c.mode]} «${c.v}»`));
   P.empties.forEach(k=>a.push(`не заполнено: ${ALL[k]}`));if(P.until)a.push('срок до '+fmtD(P.until));
@@ -112,17 +123,22 @@ const cnt=(rows,fn)=>{const m=new Map();rows.forEach(a=>{const k=fn(a);m.set(k,(
 const chipsHtml=a=>a.map(([k,v])=>`<span class="tc">${esc(k)} <b>${v}</b></span>`).join(' ');
 const EXAMPLES=['Покажи просроченные манометры КЦ 7','Сколько термометров нужно поверить до конца года','Покажи приборы без даты поверки','Найди приборы с одинаковыми заводскими номерами','Список просроченных манометров по цехам','Найди приборы, у которых не заполнено место установки','Какие изменения внесли за последнюю неделю','Поменяй у всех манометров КЦ 7 межповерочный интервал с 12 на 6 месяцев'];
 function showFind(P,out){
-  if(!hasSel(P)){out.innerHTML=`<div class="set"><b>Не понял, что именно искать.</b><div class="sub">Укажите вид прибора (манометры, термометры…), подразделение (КЦ 7), лист (ГПА 61), статус (просроченные, скоро истекает, без даты) или условие («где место установки содержит насосная»). Примеры ниже.</div></div>`;return}
-  const rows=scopeRows(P).filter(a=>rowOk(P,a.sh,a.r));
-  const head=P.group==='dept'?cnt(rows,a=>deptKey(a.sh,a.r)):P.group==='sheet'?cnt(rows,a=>a.sh):null;
-  out.innerHTML=`<div class="set"><div class="sub">Понял так: ${esc(describe(P))}</div><div style="font-size:44px;font-weight:760;letter-spacing:-2px;margin:6px 0">${rows.length}</div>
-   ${head?`<table class="tbl"><tr><th>${P.group==='dept'?'Подразделение':'Лист'}</th><th class="n">Приборов</th></tr>${head.map(([k,v])=>`<tr><td>${esc(k)}</td><td class="n">${v}</td></tr>`).join('')}</table>`:''}
-   <div class="sub" style="margin-top:8px">по видам:</div><div class="tcs">${chipsHtml(cnt(rows,a=>a.r.name.trim()))||'—'}</div>
-   <div class="sub" style="margin-top:8px">по подразделениям:</div><div class="tcs">${chipsHtml(cnt(rows,a=>deptKey(a.sh,a.r)))||'—'}</div>
-   ${rows.length?`<div class="acts"><button data-r="show">Показать в журнале</button><button class="g" data-r="print">🖨 Печать</button><button class="g" data-r="csv">⬇ CSV (Excel)</button></div>
-   <div style="margin-top:10px">${rows.slice(0,15).map(a=>{const s=status(a.r);return`<div class="hist"><b>${esc(a.r.name)}</b> ${esc(a.r.type)} · №${esc(a.r.sn||'б/н')}<br><small>${esc(a.r.place||'резерв')} · ${esc(a.sh)}${s.c?' · '+esc(leftText(a.r,s.c)):''}</small></div>`}).join('')}${rows.length>15?`<p class="sub">…и ещё ${rows.length-15}. Остальное — кнопкой «Показать в журнале».</p>`:''}</div>`:'<p class="sub">Ничего не найдено.</p>'}</div>`;
-  const b=k=>out.querySelector(`[data-r=${k}]`);const ids=new Set(rows.map(a=>a.r.id));
-  if(b('show'))b('show').onclick=()=>showIds(ids,'Результат: '+P.raw.slice(0,40));if(b('print'))b('print').onclick=()=>printHtml(P.raw,`<div>${esc(describe(P))}. Найдено: ${rows.length}</div>`+tableHtml(rows));if(b('csv'))b('csv').onclick=()=>dlCsv('Список_СИ.csv',csvOf(rows))}
+  if(!hasSel(P)){out.innerHTML=`<div class="set"><b>Не понял, что именно искать.</b><div class="sub">Укажите вид прибора (манометры, термометры…), подразделение (КЦ 7), лист (ГПА 61), статус (просроченные, скоро истекает, без даты) или условие («где место установки содержит насосная»). Примеры выше.</div></div>`;return}
+  const rows=scopeRows(P).filter(a=>rowOk(P,a.sh,a.r)),G=[],GL=[];
+  const grp=(label,pred)=>{G.push(new Set(rows.filter(pred).map(a=>a.r.id)));GL.push(label);return G.length-1};
+  const chipsOf=fn=>cnt(rows,fn).map(([k,v])=>`<button class="tc" data-gi="${grp(k,a=>fn(a)===k)}">${esc(k)} <b>${v}</b></button>`).join(' ')||'—';
+  const gfn=P.group==='dept'?(a=>deptKey(a.sh,a.r)):P.group==='sheet'?(a=>a.sh):null;
+  out.innerHTML=`<div class="set"><div class="sub">Понял так: ${esc(describe(P))}</div>${P.rest&&P.rest.length&&!P.ai?`<div class="sub warn">Не учтены слова: ${esc(P.rest.join(', '))}</div>`:''}<button class="num" data-r="show" title="Открыть в журнале">${rows.length}</button>${rows.length?'<div class="sub">нажмите на число, на группу или на прибор — откроется журнал</div>':''}
+   ${gfn?`<table class="tbl"><tr><th>${P.group==='dept'?'Подразделение':'Лист'}</th><th class="n">Приборов</th></tr>${cnt(rows,gfn).map(([k,v])=>`<tr class="dv" data-gi="${grp(k,a=>gfn(a)===k)}"><td>${esc(k)}</td><td class="n">${v}</td></tr>`).join('')}</table>`:''}
+   <div class="sub" style="margin-top:8px">по видам:</div><div class="tcs">${chipsOf(a=>a.r.name.trim())}</div>
+   <div class="sub" style="margin-top:8px">по подразделениям:</div><div class="tcs">${chipsOf(a=>deptKey(a.sh,a.r))}</div>
+   ${rows.length?`<div class="acts"><button data-r="show">Показать все в журнале</button><button class="g" data-r="print">🖨 Печать</button><button class="g" data-r="csv">⬇ CSV (Excel)</button></div>
+   <div style="margin-top:10px">${rows.slice(0,15).map(a=>{const s=status(a.r);return`<div class="hist dv" data-dv="${esc(a.sh)}|${a.r.id}"><b>${esc(a.r.name)}</b> ${esc(a.r.type)} · №${esc(a.r.sn||'б/н')}<br><small>${esc(a.r.place||'резерв')} · ${esc(a.sh)}${s.c?' · '+esc(leftText(a.r,s.c)):''}</small></div>`}).join('')}${rows.length>15?`<p class="sub">…и ещё ${rows.length-15}. Остальное — «Показать все в журнале».</p>`:''}</div>`:'<p class="sub">Ничего не найдено.</p>'}</div>`;
+  const ids=new Set(rows.map(a=>a.r.id));
+  out.querySelectorAll('[data-r=show]').forEach(b=>b.onclick=()=>showIds(ids,'Результат: '+P.raw.slice(0,40)));
+  const pr=out.querySelector('[data-r=print]');if(pr)pr.onclick=()=>printHtml(P.raw,`<div>${esc(describe(P))}. Найдено: ${rows.length}</div>`+tableHtml(rows));const cv=out.querySelector('[data-r=csv]');if(cv)cv.onclick=()=>dlCsv('Список_СИ.csv',csvOf(rows));
+  out.querySelectorAll('[data-gi]').forEach(b=>b.onclick=()=>showIds(G[+b.dataset.gi],GL[+b.dataset.gi]));
+  out.querySelectorAll('[data-dv]').forEach(d=>d.onclick=()=>{const v=d.dataset.dv,i=v.lastIndexOf('|'),sh=v.slice(0,i),id=v.slice(i+1),a=rows.find(x=>x.sh===sh&&x.r.id===id);if(a)openDev(a)})}
 async function showHist(P,out){const t=lc(P.raw),now=new Date(),td=new Date(now.getFullYear(),now.getMonth(),now.getDate());let since=new Date(td.getTime()-7*864e5),lab='за последнюю неделю';
   if(/сегодня/.test(t)){since=td;lab='за сегодня'}else if(/вчера/.test(t)){since=new Date(td.getTime()-864e5);lab='со вчерашнего дня'}else if(/в\s+этом\s+месяце|с\s+начала\s+месяца/.test(t)){since=new Date(td.getFullYear(),td.getMonth(),1);lab='в этом месяце'}
   else if(/месяц/.test(t)){since=new Date(td.getTime()-30*864e5);lab='за 30 дней'}else{const m=t.match(/(\d+)\s*дн/);if(m){since=new Date(td.getTime()-m[1]*864e5);lab='за '+m[1]+' дн.'}}
@@ -167,12 +183,18 @@ function drawHelper(){
   <div class="seg" style="margin:6px 0 12px">${[['cmd','Команда'],['chk','Проверка'],['plan','Планирование']].map(([k,l])=>`<button class="${HV.seg===k?'on':''}" data-hs="${k}">${l}</button>`).join('')}</div><div id="hp"></div></main>${bar()}`;
   wireBar();document.querySelectorAll('[data-hs]').forEach(b=>b.onclick=()=>{HV.seg=b.dataset.hs;drawHelper()});({cmd:hCmd,chk:hChk,plan:hPlan}[HV.seg])()}
 function hCmd(){const el=$('#hp');
-  el.innerHTML=`<div class="set"><div class="sl">Напишите команду обычными словами</div><input id="cmd" placeholder="Например: покажи просроченные манометры КЦ 7" value="${esc(HV.last)}"><div class="row"><button id="cgo">Выполнить</button></div><div class="row"><button class="g" id="cph">📎 Фото приборов с QR</button></div><input type="file" id="cfi" accept="image/*" multiple hidden>${aiUrl()?`<label class="sub" style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="aiall" style="width:auto" ${HV.aiAlways?'checked':''}> ✨ ИИ подключён: всегда спрашивать ИИ (иначе — только если встроенный разбор не справился)</label>`:'<div class="sub">ИИ не подключён (администратор: «Люди» → «ИИ-помощник»).</div>'}
-  <div class="sub">Поиск и отчёты — для всех. Изменения сначала показываются в предпросмотре и записываются только после «Подтвердить» (администратор); последнюю массовую операцию можно отменить.</div></div>
-  <div class="sub" style="margin:4px 4px 6px">Примеры (нажмите, чтобы подставить):</div><div class="tcs" style="margin-bottom:12px">${EXAMPLES.map((x,i)=>`<button class="tc" data-ex="${i}" style="text-align:left">${esc(x)}</button>`).join('')}</div>
-  <div id="cres"></div>${S.me.admin?'<div class="set"><div class="sl">Отмена</div><button class="g" id="cun" style="width:100%">↶ Отменить последнюю массовую операцию</button></div>':''}`;
-  const go=()=>{HV.last=$('#cmd').value;if(HV.last.trim())runCmd(HV.last)};$('#cgo').onclick=go;$('#cmd').onkeydown=e=>{if(e.key==='Enter')go()};
-  el.querySelectorAll('[data-ex]').forEach(b=>b.onclick=()=>{$('#cmd').value=EXAMPLES[+b.dataset.ex];$('#cmd').focus()});const u=$('#cun');if(u)u.onclick=()=>undoLast($('#cres'));$('#cph').onclick=()=>$('#cfi').click();$('#cfi').onchange=e=>{const f=[...e.target.files];e.target.value='';photoStart(f)};const ai=$('#aiall');if(ai)ai.onchange=()=>HV.aiAlways=ai.checked}
+  el.innerHTML=`<div class="set"><div class="sl">Диалог с помощником</div><div class="sub">Пишите обычными словами. Можно уточнять предыдущий вопрос: «а в КЦ 7?», «из них только термометры», «сколько их?». Нажмите на число, группу или прибор в ответе — откроется журнал.</div>
+   <div class="tcs" style="margin-top:8px">${EXAMPLES.map((x,i)=>`<button class="tc" data-ex="${i}" style="text-align:left">${esc(x)}</button>`).join('')}</div>
+   <div class="row" style="margin-top:8px"><button class="g s" id="ccl">Очистить диалог</button>${S.me.admin?'<button class="g s" id="cun">↶ Отменить последнюю массовую операцию</button>':''}</div>
+   ${aiUrl()?`<label class="sub" style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="aiall" style="width:auto" ${HV.aiAlways?'checked':''}> ✨ Всегда спрашивать ИИ (иначе — только если встроенный разбор не справился)</label>`:'<div class="sub">ИИ не подключён (администратор: «Люди» → «ИИ-помощник»).</div>'}</div>
+  <div id="cphoto"></div><div id="cres"></div>
+  <div class="cmdbar"><button class="g" id="cph" aria-label="Фото приборов с QR">📎</button><input id="cmd" placeholder="Напишите команду…" autocomplete="off"><button id="cgo" aria-label="Отправить">➤</button></div><input type="file" id="cfi" accept="image/*" multiple hidden>`;
+  el.classList.add('cmdpad');
+  const go=v=>{v=(v??$('#cmd').value).trim();if(!v)return;$('#cmd').value='';HV.last=v;runCmd(v)};$('#cgo').onclick=()=>go();$('#cmd').onkeydown=e=>{if(e.key==='Enter')go()};
+  el.querySelectorAll('[data-ex]').forEach(b=>b.onclick=()=>go(EXAMPLES[+b.dataset.ex]));
+  $('#ccl').onclick=()=>{$('#cres').innerHTML='';HV.prev=null;HV.prevText=''};
+  const u=$('#cun');if(u)u.onclick=()=>{const o=newEx('Отменить последнюю массовую операцию');undoLast(o).then(()=>{if(o.textContent.includes('Анализирую'))o.innerHTML='<p class="sub">Отменять нечего или отмена не подтверждена.</p>';scrollEx(o)})};
+  $('#cph').onclick=()=>$('#cfi').click();$('#cfi').onchange=e=>{const f=[...e.target.files];e.target.value='';photoStart(f)};const ai=$('#aiall');if(ai)ai.onchange=()=>HV.aiAlways=ai.checked}
 /* ---------- проверка базы ---------- */
 function runChecks(){const A=allRows(),W=A.filter(a=>!isRes(a.sh)),out=[];const ids=l=>new Set(l.map(a=>a.r.id));
   const key=a=>norm(a.r.type)+'|'+norm(a.r.sn),good=A.filter(a=>!PH.test(String(a.r.sn).trim()));
