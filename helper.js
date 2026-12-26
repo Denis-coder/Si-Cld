@@ -5,7 +5,7 @@ const REFINE=/^\s*(а|и|ещё|еще|теперь|только|из них|с�
 function mergeP(prev,cur){const M={...prev,raw:cur.raw,_T:cur.raw,ai:cur.ai,intent:cur.intent==='count'?'count':'show',edit:null,clarify:'',aiAsk:''};
   if(cur.kinds.length)M.kinds=cur.kinds;if(cur.depts.length)M.depts=cur.depts;if(cur.sheets.length)M.sheets=cur.sheets;if(cur.status)M.status=cur.status;if(cur.scope!=='work')M.scope=cur.scope;
   if(cur.conds.length)M.conds=[...prev.conds.filter(c=>!cur.conds.some(x=>x.k===c.k)),...cur.conds];if(cur.empties.length)M.empties=[...new Set([...prev.empties,...cur.empties])];
-  if(cur.until)M.until=cur.until;if(cur.group)M.group=cur.group;return M}
+  if(cur.until)M.until=cur.until;if(cur.neg&&(cur.neg.depts.length||cur.neg.sheets.length||cur.neg.kinds.length))M.neg=cur.neg;if(cur.group)M.group=cur.group;return M}
 function newEx(q){const ex=document.createElement('div');ex.className='ex';ex.innerHTML=`<div class="qb">${esc(q)}</div><div class="ab"><p class="sub">Анализирую…</p></div>`;$('#cres').appendChild(ex);ex.scrollIntoView({behavior:'smooth',block:'start'});return ex.querySelector('.ab')}
 const scrollEx=a=>{const e=a&&a.closest&&a.closest('.ex');if(e)e.scrollIntoView({behavior:'smooth',block:'start'})};
 const harr=d=>Array.isArray(d)?d:(d&&d.entries)||[];
@@ -46,7 +46,30 @@ function parseEdit(P,T,t,vs,ve){const f=findField(t,ve);let k=null,old=null,nv=n
       const v=take(ve+m[0].length);nv=v.v;selTxt=t.slice(0,f0.s)+' '+t.slice(v.to)}}
   if(k&&nv!=null&&nv!==''){P.edit={k,old:old!=null?normVal(k,old):null,nv:normVal(k,nv)};if(P.edit.old!=null)P.conds.push({k,mode:'eq',v:P.edit.old})}
   return selTxt||t}
+function kindsIn(w){const k=[],ts=w.replace(/термоманометр[а-я\w]*/g,' ').replace(/термометр[а-я\w]*\s+манометрическ[а-я\w]*|манометрическ[а-я\w]*\s+термометр[а-я\w]*/g,' ');
+  if(/термоманометр/.test(w))k.push('termomano');if(/манометрическ/.test(w))k.push('manotherm');if(/биметалл/.test(w))k.push('bimetal');
+  if(/термометр/.test(w.replace(/термометр[а-я\w]*\s+(?:биметалл|манометрическ)[а-я\w]*/g,' ').replace(/(?:биметалл|манометрическ)[а-я\w]*\s+термометр[а-я\w]*/g,' ')))k.push('thermo_all');
+  if(/электроконтакт/.test(w))return['electro'];if(/манометр/.test(ts))k.push('mano');return[...new Set(k)]}
+const DEPT_RES=[/(?:кц|цех[а-я\w]*)\s*(?:№|n)?\s*\d+(?:\s*[-–]?\s*(?:й|го|м|ом|х|ых)?\s*(?:,|и|или|\/)\s*(?:(?:кц|цех[а-я\w]*)\s*(?:№|n)?\s*)?\d+)*/g,/\d+(?:\s*[-–]?\s*(?:й|го|м|ом|х|ых)?\s*(?:,|и|или|\/)\s*\d+)*\s*[-–]?\s*(?:й|го|м|ом|х|ых)?\s*(?:цех[а-я\w]*|кц)(?![а-я])/g];
+function negParse(P,ph){ph=' '+ph+' ';if(/резерв/.test(ph))P.neg.res=true;
+  for(const re of DEPT_RES){ph=ph.replace(new RegExp(re.source,'g'),m=>{(m.match(/\d+/g)||[]).forEach(n=>{if(!P.neg.depts.includes(n))P.neg.depts.push(n)});return' '})}
+  for(const n of Object.keys(S.sheets)){const nm=lc(n).trim();if(nm.length<3)continue;if(new RegExp('(^|[^а-я0-9])'+nm.replace(/[.*+?^${}()|[\]\\]/g,'\\$&').replace(/\s+/g,'\\s*')+'(?![а-я0-9])').test(ph))P.neg.sheets.push(n)}
+  kindsIn(ph).forEach(k=>{if(!P.neg.kinds.includes(k))P.neg.kinds.push(k)})}
+const NEGV=/(?:кроме|за\s+исключением|исключая|не\s+считая|не\s+включая|помимо)\s+/g;
+function nextTarget(t){let m;
+  if(m=/^\s*резерв[а-я\w]*/.exec(t))return{text:m[0],len:m[0].length};
+  for(const re of DEPT_RES){const r=new RegExp('^\\s*(?:'+re.source+')');if(m=r.exec(t))return{text:m[0],len:m[0].length}}
+  for(const n of Object.keys(S.sheets).sort((a,b)=>b.length-a.length)){const nm=lc(n).trim();if(nm.length<3)continue;const r=new RegExp('^\\s*'+nm.replace(/[.*+?^${}()|[\]\\]/g,'\\$&').replace(/\s+/g,'\\s*')+'(?![а-я0-9])');if(m=r.exec(t))return{text:m[0],len:m[0].length}}
+  if(m=/^\s*(?:(?:биметалл|манометрическ)[а-я\w]*\s+термометр[а-я\w]*|(?:термоманометр|манометр|термометр|биметалл|электроконтакт)[а-я\w]*(?:\s+(?:биметалл|манометрическ|технич|электроконтакт)[а-я\w]*)?)/.exec(t))return{text:m[0],len:m[0].length};
+  return null}
+function stripNeg(P,w){let m;NEGV.lastIndex=0;   // «кроме КЦ 6, ГПА 61 и резерва»: перечисление целей, дальше — обычные условия
+  while(m=NEGV.exec(w)){const start=m.index;let pos=m.index+m[0].length,taken='';
+    for(;;){const t=nextTarget(w.slice(pos));if(!t)break;taken+=' '+t.text;pos+=t.len;const sep=/^\s*(?:,|;|и|или)\s*/.exec(w.slice(pos));if(sep&&nextTarget(w.slice(pos+sep[0].length)))pos+=sep[0].length;else break}
+    if(taken){negParse(P,taken);w=w.slice(0,start)+' '.repeat(pos-start)+w.slice(pos);NEGV.lastIndex=0}}
+  return w}
 function parseSel(P,s){let w=' '+s+' ';const eat=(re,fn)=>{w=w.replace(re,(...a)=>{fn(...a);return' '.repeat(a[0].length)})};
+  eat(/не\s+в\s+резерв[а-я\w]*|без\s+резерв[а-я\w]*/,()=>P.neg.res=true);
+  w=stripNeg(P,w);
   eat(/по\s+(?:цехам|подразделениям|кц)(?![а-я])/,()=>P.group='dept');eat(/по\s+(?:типам|видам|наименованиям)(?![а-я])/,()=>P.group='type');eat(/по\s+листам(?![а-я])/,()=>P.group='sheet');
   eat(/(?:во?\s+)?(?:всех\s+(?:приборов|си\b)|во\s+всей\s+базе)/,()=>P.all=true);
   eat(/без\s+дат[а-я\w]*|нет\s+дат[а-я\w]*|не\s+указан[а-я\w]*\s+дат[а-я\w]*|без\s+клейма/,()=>P.status='none');
@@ -58,15 +81,11 @@ function parseSel(P,s){let w=' '+s+' ';const eat=(re,fn)=>{w=w.replace(re,(...a)
   eat(/(?:в\s+течение|в\s+ближайшие|за\s+ближайшие|через|ближайшие)\s+(\d+)\s*(дн[а-я\w]*|недел[а-я\w]*|мес[а-я\w]*)/,(m,n,u)=>{n=+n;P.until=/^дн/.test(u)?new Date(td.getFullYear(),td.getMonth(),td.getDate()+n):/^нед/.test(u)?new Date(td.getFullYear(),td.getMonth(),td.getDate()+7*n):new Date(td.getFullYear(),td.getMonth()+n,td.getDate())});
   for(const re of[/(?:кц|цех[а-я\w]*)\s*(?:№|n)?\s*\d+(?:\s*[-–]?\s*(?:й|го|м|ом|х|ых)?\s*(?:,|и|или|\/)\s*(?:(?:кц|цех[а-я\w]*)\s*(?:№|n)?\s*)?\d+)*/g,/\d+(?:\s*[-–]?\s*(?:й|го|м|ом|х|ых)?\s*(?:,|и|или|\/)\s*\d+)*\s*[-–]?\s*(?:й|го|м|ом|х|ых)?\s*(?:цех[а-я\w]*|кц)(?![а-я])/g])eat(re,m=>{(m.match(/\d+/g)||[]).forEach(n=>{if(!P.depts.includes(n))P.depts.push(n)})});   // «КЦ 6 и 7», «6 и 7 цехов», «КЦ 6, КЦ 7»
   for(const n of Object.keys(S.sheets)){const nm=lc(n).trim();if(nm.length<3)continue;const re=new RegExp('(^|[^а-я0-9])'+nm.replace(/[.*+?^${}()|[\]\\]/g,'\\$&').replace(/\s+/g,'\\s*')+'(?![а-я0-9])');if(re.test(w)){P.sheets.push(n);w=w.replace(re,m=>' '.repeat(m.length))}}
-  const ts=w.replace(/термоманометр[а-я\w]*/g,' ').replace(/термометр[а-я\w]*\s+манометрическ[а-я\w]*|манометрическ[а-я\w]*\s+термометр[а-я\w]*/g,' ');
-  if(/термоманометр/.test(w))P.kinds.push('termomano');if(/манометрическ/.test(w))P.kinds.push('manotherm');if(/биметалл/.test(w))P.kinds.push('bimetal');
-  if(/термометр/.test(w.replace(/термометр[а-я\w]*\s+(?:биметалл|манометрическ)[а-я\w]*/g,' ').replace(/(?:биметалл|манометрическ)[а-я\w]*\s+термометр[а-я\w]*/g,' ')))P.kinds.push('thermo_all');
-  if(/электроконтакт/.test(w))P.kinds=['electro'];else if(/манометр/.test(ts))P.kinds.push('mano');
-  P.kinds=[...new Set(P.kinds)];
+  P.kinds=kindsIn(w);
   const re1=/(?:не\s+(?:указан[а-я\w]*|заполнен[а-я\w]*|задан[а-я\w]*)|пуст[а-я\w]*|отсутствует|отсутствуют|без)\s+(?:поле\s+)?/g;let m;
   while(m=re1.exec(w)){const e=m.index+m[0].length,f=findField(w,e);if(f&&f.s-e<=2){P.empties.push(f.k);w=w.slice(0,m.index)+' '.repeat(f.e-m.index)+w.slice(f.e)}}
   for(const[k,al]of FA){const re=new RegExp('('+al+')\\s+(?:не\\s+(?:указан[а-я\\w]*|заполнен[а-я\\w]*)|пуст[а-я\\w]*)','g');w=w.replace(re,()=>{P.empties.push(k);return' '})}
-  P.empties=[...new Set(P.empties)];
+  P.empties=[...new Set(P.empties)];if(P.neg.res)P.scope='work';
   const used=[];for(const[k,al]of FA){const re=new RegExp('(^|[^а-я0-9])('+al+')(?![а-я])','g');let mm;
     while(mm=re.exec(w)){const s=mm.index+mm[1].length,e=s+mm[2].length;if(used.some(u=>s<u[1]&&e>u[0]))continue;
       const after=w.slice(e),vm=/^[,\s]*(?:(содержит|содержащ[а-я\w]*|начинающ[а-я\w]*\s*(?:ся|имся|имися)?\s*(?:на|с)|заканчивающ[а-я\w]*\s*(?:ся|имся)?\s*на|равен|равно|=|:|—|-|указан[а-я\w]*|стоит)\s*)?"?([^,;"]+?)"?\s*(?=$|[,;]|\s+(?:и|но|только)\s)/.exec(after);
@@ -81,7 +100,7 @@ function parseSel(P,s){let w=' '+s+' ';const eat=(re,fn)=>{w=w.replace(re,(...a)
 const STOP=new Set('покажи показать покажите найди найти выведи вывести отобрази дай дайте список сформируй сформировать сколько посчитай подсчитай количество мне нам пожалуйста приборы приборов прибор приборам средства средств измерений поверки поверка поверку поверить калибровки калибровка калибровку нужно надо нужны пора которые которых который какие какой какая какое есть этих таких такие только также ещё еще чтобы если когда после перед между рабочих рабочие листы листов лист всех все всё всего сейчас сегодня данных данные базе базы таблице таблицы'.split(' '));
 const EDIT_VERB=/(^|[^а-я])(поменяй|поменять|замени|заменить|измени|изменить|установи|установить|поставь|поставить|задай|задать|присвой|присвоить|смени|сменить|исправь|исправить|обнови|обновить|впиши|вписать|проставь|проставить)(?![а-я])/;
 function parseCmd(raw){const T=raw.trim(),t=lc(T).replace(/[«»“”]/g,'"');
-  const P={raw:T,_T:T,rest:[],intent:'',kinds:[],depts:[],sheets:[],status:null,scope:'work',conds:[],empties:[],until:null,group:null,edit:null,all:false};let sel=t;const vm=EDIT_VERB.exec(t);
+  const P={raw:T,_T:T,rest:[],intent:'',kinds:[],depts:[],neg:{depts:[],sheets:[],kinds:[],res:false},sheets:[],status:null,scope:'work',conds:[],empties:[],until:null,group:null,edit:null,all:false};let sel=t;const vm=EDIT_VERB.exec(t);
   if(vm){P.intent='edit';const vs=vm.index+vm[1].length;sel=parseEdit(P,T,t,vs,vs+vm[2].length)}
   else if(/(^|[^а-я])(сколько|посчитай|подсчитай|количество)(?![а-я])/.test(t))P.intent='count';
   else if(/какие\s+изменени|что\s+(?:менял|изменил|делал|добавил|удалил)|кто\s+(?:менял|изменил|добавил|удалил)|история|изменени[а-я\w]+\s+внес|добавлен[а-я\w]*\s+в\s+этом|что\s+нового/.test(t))P.intent='hist';
@@ -94,19 +113,20 @@ function rowOk(P,sh,r){const ks=keysOf(sh);
   if(P.kinds.length&&!P.kinds.some(k=>kindOk(k,r)))return false;
   if(P.depts.length&&!P.depts.some(d=>deptNo(r)===d||new RegExp('кц\\s*'+d+'(?!\\d)').test(lc(sh))))return false;
   if(P.sheets.length&&!P.sheets.includes(sh))return false;
+  const N=P.neg;if(N){if(N.depts.length&&N.depts.some(d=>deptNo(r)===d||new RegExp('кц\\s*'+d+'(?!\\d)').test(lc(sh))))return false;if(N.sheets.includes(sh))return false;if(N.kinds.length&&N.kinds.some(k=>kindOk(k,r)))return false}
   if(P.status){const c=status(r).c;if(P.status==='none'?c!=='':c!==P.status)return false}
   for(const e of P.empties)if(!ks.includes(e)||String(r[e]||'').trim())return false;
   for(const c of P.conds){if(!ks.includes(c.k))return false;const v=norm(r[c.k]),w=norm(c.v);
     if(c.mode==='eq'){if(v!==w)return false}else if(c.mode==='starts'){if(!v.startsWith(w))return false}else if(c.mode==='ends'){if(!v.endsWith(w))return false}else if(!lc(r[c.k]).includes(lc(c.v).trim()))return false}
   if(P.until){const d=due(r);if(!d)return false;if(new Date(d.getFullYear(),d.getMonth(),d.getDate()-1)>P.until)return false}
   return true}
-const hasSel=P=>P.kinds.length||P.depts.length||P.sheets.length||P.status||P.conds.length||P.empties.length||P.until||P.all;
+const hasSel=P=>P.kinds.length||P.depts.length||(P.neg&&(P.neg.depts.length||P.neg.sheets.length||P.neg.kinds.length))||P.sheets.length||P.status||P.conds.length||P.empties.length||P.until||P.all;
 function describe(P){const a=[];if(P.ai)a.push('ИИ');
   a.push(P.kinds.length?P.kinds.map(k=>KIND_NAMES[k]).join(' + '):'все приборы');
   if(P.depts.length)a.push('подразделения: КЦ № '+P.depts.join(', '));if(P.sheets.length)a.push('листы: '+P.sheets.join(', '));
   if(P.status)a.push({red:'просроченные',yel:'скоро истекает',grn:'годные',none:'без даты'}[P.status]);
   P.conds.forEach(c=>a.push(`${ALL[c.k]} ${{eq:'=',starts:'начинается с',ends:'заканчивается на',contains:'содержит'}[c.mode]} «${c.v}»`));
-  P.empties.forEach(k=>a.push(`не заполнено: ${ALL[k]}`));if(P.until)a.push('срок до '+fmtD(P.until));
+  P.empties.forEach(k=>a.push(`не заполнено: ${ALL[k]}`));if(P.until)a.push('срок до '+fmtD(P.until));if(P.neg){const n=[];if(P.neg.depts.length)n.push('КЦ № '+P.neg.depts.join(', '));if(P.neg.sheets.length)n.push('листы '+P.neg.sheets.join(', '));if(P.neg.kinds.length)n.push(P.neg.kinds.map(k=>KIND_NAMES[k]).join(' + '));if(n.length)a.push('кроме: '+n.join('; '))}
   a.push(P.scope==='all'?'рабочие листы и резерв':P.scope==='res'?'только резерв':'рабочие листы (без резерва)');return a.join(' · ')}
 function planEdit(P){const E=P.edit,rows=scopeRows(P).filter(a=>rowOk(P,a.sh,a.r)),ch=[];let same=0,na=0;
   rows.forEach(a=>{if(!keysOf(a.sh).includes(E.k)){na++;return}const cur=String(a.r[E.k]||'');if(cur===E.nv){same++;return}ch.push({s:a.sh,id:a.r.id,k:E.k,o:cur,n:E.nv,r:a.r})});

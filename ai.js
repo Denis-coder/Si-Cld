@@ -16,13 +16,15 @@ function similarSheets(name){const bg=s=>{s=lc(s).replace(/\s+/g,'');const a=new
   const sc=Object.keys(S.sheets).filter(n=>!isRes(n)).map(n=>{let m=0;bg(n).forEach(x=>{if(b.has(x))m++});return[n,m]}).filter(x=>x[1]>0).sort((x,y)=>y[1]-x[1]).slice(0,4).map(x=>x[0]);
   return sc.length?'Возможно, вы имели в виду: '+sc.join(', ')+'. Уточните команду.':'Укажите название листа так, как оно в таблице.'}
 /* ответ ИИ → обычный разобранный запрос; всё лишнее и неизвестное отбрасывается */
-function aiToP(j,raw){j=j||{};const P={raw,_T:raw,intent:'show',kinds:[],depts:[],rest:[],sheets:[],status:null,scope:'work',conds:[],empties:[],until:null,group:null,edit:null,all:false,ai:true,clarify:'',aiAsk:''};
+function aiToP(j,raw){j=j||{};const P={raw,_T:raw,intent:'show',kinds:[],depts:[],rest:[],neg:{depts:[],sheets:[],kinds:[],res:false},sheets:[],status:null,scope:'work',conds:[],empties:[],until:null,group:null,edit:null,all:false,ai:true,clarify:'',aiAsk:''};
   const it=String(j.intent||'');P.intent=it==='history'?'hist':['show','count','edit'].includes(it)?it:'show';if(it==='unknown')P.intent='show';
   P.kinds=(Array.isArray(j.kinds)?j.kinds:[]).filter(k=>KIND_NAMES[k]);
   P.depts=[...new Set(String(j.dept||'').match(/\d+/g)||[])];
   const bad=[];(Array.isArray(j.sheets)?j.sheets:[]).forEach(s=>{const n=Object.keys(S.sheets).find(x=>lc(x).replace(/\s+/g,'')===lc(s).replace(/\s+/g,''));n?P.sheets.push(n):bad.push(String(s))});
   if(bad.length)P.clarify='Не нашёл лист «'+bad.join('», «')+'». '+similarSheets(bad[0]);
-  if(['red','yel','grn','none'].includes(j.status))P.status=j.status;if(['work','res','all'].includes(j.scope))P.scope=j.scope;
+  const ex=j.exclude||{};P.neg.depts=[...new Set(String(ex.dept||'').match(/\d+/g)||[])];P.neg.kinds=(Array.isArray(ex.kinds)?ex.kinds:[]).filter(k=>KIND_NAMES[k]);
+  (Array.isArray(ex.sheets)?ex.sheets:[]).forEach(s=>{const n=Object.keys(S.sheets).find(x=>lc(x).replace(/\s+/g,'')===lc(s).replace(/\s+/g,''));if(n)P.neg.sheets.push(n)});
+  if(['red','yel','grn','none'].includes(j.status))P.status=j.status;if(['work','res','all'].includes(j.scope))P.scope=j.scope;if(ex.reserve===true)P.scope='work';
   (Array.isArray(j.conds)?j.conds:[]).forEach(c=>{if(c&&ALL[c.k]&&['eq','contains','starts','ends'].includes(c.mode)&&String(c.v||'').trim())P.conds.push({k:c.k,mode:c.mode,v:c.k==='interval'?normVal('interval',c.v):String(c.v).trim()})});
   P.empties=(Array.isArray(j.empties)?j.empties:[]).filter(k=>ALL[k]);
   const um=String(j.until||'').match(/^(\d{4})-(\d{2})-(\d{2})$/);if(um)P.until=new Date(+um[1],+um[2]-1,+um[3]);
