@@ -17,6 +17,7 @@ const SCHEMA_CMD = { type: 'object', properties: {
   conds: { type: 'array', items: { type: 'object', properties: { k: S({ enum: FIELDS }), mode: S({ enum: ['eq','contains','starts','ends'] }), v: S() }, required: ['k','mode','v'] } },
   empties: { type: 'array', items: S({ enum: FIELDS }) }, until: S(), group: S({ enum: ['','dept','type','sheet'] }),
   edit: { type: 'object', properties: { k: S({ enum: FIELDS }), old: S(), nv: S() }, required: ['k','nv'] }, clarify: S(),
+  exclude: { type: 'object', properties: { dept: S(), kinds: { type: 'array', items: S({ enum: KINDS }) }, sheets: { type: 'array', items: S() }, reserve: { type: 'boolean' } } },
 }, required: ['intent'] };
 const SCHEMA_ASSIGN = { type: 'object', properties: {
   assignments: { type: 'array', items: { type: 'object', properties: { dev: { type: 'integer' }, place: { type: 'integer' } }, required: ['dev','place'] } },
@@ -34,6 +35,7 @@ intent: show — найти и показать; count — посчитать; e
 dept — только номера КЦ через запятую (для «6 цех», «КЦ 6», «КЦ № 6» — "6"; для «КЦ 6 и 7» — "6,7"). sheets — только названия из списка листов ниже, точно как там написано.
 ВАЖНО: не задавай лишних вопросов. Если лист или подразделение не названы — оставь sheets и dept пустыми (это значит «везде»); запрос «покажи все просроченные манометры» выполняется сразу, без уточнений. Поле clarify используй ТОЛЬКО если пользователь назвал лист, которого нет в списках (тогда предложи варианты из списка), или если вообще невозможно понять, что нужно сделать. status: red — просрочено, yel — скоро истекает, grn — годны, none — без даты. scope: work — рабочие листы (по умолчанию), res — резерв, all — везде. until — дата ГГГГ-ММ-ДД, если задан срок («до конца года»). Сегодня: ${c.today || ''}.${c.prev ? `
 Предыдущий запрос пользователя: «${String(c.prev).slice(0, 200)}». Если новая фраза его уточняет («а в КЦ 7?», «из них только термометры», «а теперь …»), объедини условия предыдущего и нового запросов.` : ''}
+exclude — что исключить из поиска («кроме КЦ 6» → dept "6"; «кроме термометров» → kinds; «кроме ГПА 61» → sheets; «кроме резерва» или «без резерва» → reserve true). Не путай с условием: «кроме резерва» не означает scope res.
 Для edit обязательно заполни edit.k и edit.nv. Клеймо пиши заглавными буквами: 4К26.
 Листы: ${list(c.sheets).join('; ')}. Резервные листы: ${list(c.res).join('; ')}. Подразделения (примеры): ${list(c.depts).join('; ')}. Типы приборов (примеры): ${list(c.types).join('; ')}.
 Примеры:
